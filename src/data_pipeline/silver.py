@@ -42,12 +42,58 @@ APPROX_SD = 0.13
 
 MAX_FRAC_DROP_DATE_CONVERSION = 0.2
 
+NUMERIC_PATTERN = r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*"
+r"""Regular expression selecting VARCHAR values that are numbers, used for NOTE attributes.
 
-class NoteAttributeType(StrEnum):
-    """Encodes types of note attributes."""
+The pattern is matched against the whole value with DuckDB's ``regexp_full_match``,
+so it needs no anchors. In order, a matching value consists of:
+
+- ``\s*``: optional leading whitespace;
+- ``[+-]?``: an optional sign;
+- ``(\d+\.?\d*|\.\d+)``: digits, optionally followed by a decimal point and more
+  digits (``12``, ``12.``, ``12.5``), or a decimal point followed by digits (``.5``);
+- ``([eE][+-]?\d+)?``: an optional exponent in scientific notation (``e-05``, ``E3``);
+- ``\s*``: optional trailing whitespace.
+
+Matches, for instance, ``"42"``, ``" -3.14 "``, ``"+.5"``, ``"1.2e-05"`` and ``"000123"``.
+Does not match ``""``, ``"AB123"``, ``"12,5"`` (decimal comma), ``"1_000"``, ``"nan"``,
+``"inf"``, ``"0x1F"`` or ``"2003-04-05"``.
+
+See :py:meth:`~data_pipeline.silver.ColumnClassifier.assign_on_non_numeric_strings`.
+"""
+
+INTEGER_PATTERN = r"\s*[+-]?\d+\s*"
+r"""Regular expression selecting VARCHAR values that are integers, used for primary and secondary keys.
+
+The pattern is matched against the whole value with DuckDB's ``regexp_full_match``,
+so it needs no anchors. In order, a matching value consists of:
+
+- ``\s*``: optional leading whitespace;
+- ``[+-]?``: an optional sign;
+- ``\d+``: one or more digits;
+- ``\s*``: optional trailing whitespace.
+
+Matches, for instance, ``"42"``, ``" -7 "`` and ``"000123456"``. Leading zeros are
+lost once such a key is cast to BIGINT. Does not match ``""``, ``"12.5"``, ``"1E3"`` or
+``"AB123"``, so key columns with such values are kept as VARCHAR instead of being
+rounded or failing the cast to BIGINT.
+
+See :py:meth:`~data_pipeline.silver.ColumnClassifier.assign_on_non_numeric_strings`.
+"""
+
+
+class ColumnType(StrEnum):
+    """Encodes types of columns: note attributes as well as primary and secondary keys.
+
+    - continuous: numeric column. Keys are cast to BIGINT, note attributes to FLOAT.
+    - categorical: column whose values match the declared categories. Keys are cast to ENUM.
+    - string: VARCHAR column with non-numeric values, for instance alphanumeric
+      identifiers. Kept as VARCHAR.
+    """
 
     CONTINUOUS = "continuous"
     CATEGORICAL = "categorical"
+    STRING = "string"
 
 
 @dataclass(frozen=True)
@@ -81,8 +127,10 @@ class SilverConfig:
         One-entry dictionary where key is the entity type from the entity
         vocabulary and the values is a string or a list of strings of
         column names in bronze that constitute the key.
-        The bronze columns are assumed to be castable to 64-bit integer, or
-        to ENUM for short categorical columns such as RINPERSOONS.
+        The bronze columns are cast to 64-bit integer, to ENUM for short
+        categorical columns such as RINPERSOONS, or kept as VARCHAR for
+        string columns such as alphanumeric identifiers.
+        See :py:class:`~data_pipeline.silver.ColumnClassifier`.
     event_name
         The name of the event.
     filter_col
@@ -101,8 +149,9 @@ class SilverConfig:
         Dictionary where keys are entity types from the entity vocabulary.
         Values are a string or a list of strings of constituting
         columns from bronze.
-        The bronze columns are assumed to be castable to 64-bit integer, or
-        to ENUM for short categorical columns such as RINPERSOONS.
+        The bronze columns are cast to 64-bit integer, to ENUM for short
+        categorical columns such as RINPERSOONS, or kept as VARCHAR for
+        string columns such as alphanumeric identifiers.
         The order of the dictionary entries as well as the
         bronze column in the values determines the order
         in the resulting `RELATIONS` column.
@@ -212,22 +261,28 @@ class SilverConfig:
         return self.event_time_col is not None
 
 
-class AttributeClassifier:
-    """Classifier for event attributes.
+class ColumnClassifier:
+    """Classifier for columns: primary/secondary keys and event attributes.
 
     Parameters
     ----------
     rel
         Relation with the data to operate on.
-    attr_cols
-        List of column names in `rel` that are event attributes.
+    col_meta
+        Metadata of the columns in `rel` to classify.
+    numeric_pattern
+        Regular expression that non-blank values of a VARCHAR column must fully
+        match for the column to be considered numeric. Defaults to
+        :py:data:`~data_pipeline.silver.NUMERIC_PATTERN` (decimals, optionally
+        in scientific notation).
+        For key columns, use :py:data:`~data_pipeline.silver.INTEGER_PATTERN`.
 
     Notes
     -----
     Columns are classified as categorical if the set of unique values
     in the column matches the set of categories in the .sav metadata.
 
-    In practice, attributes are sequentially classified as:
+    In practice, columns are sequentially classified as:
         - continuous if their metadata has no value label
         - continuous if the approximate count of unique
         values is more than :py:data:`~data_pipeline.silver.N_SIGMA`
@@ -238,12 +293,17 @@ class AttributeClassifier:
         - categorical if the exact count of unique values is less or equal the
         number of declared categories
         - continuous otherwise
+
+    Finally, continuous columns of VARCHAR type are reclassified as string
+    if at least one value that is neither NULL nor blank does not match
+    `numeric_pattern`, for instance alphanumeric identifiers such as "AB12345".
     """
 
-    def __init__(self, rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]):
+    def __init__(self, rel: DuckDBPyRelation, col_meta: list[SavColumnMeta], numeric_pattern: str = NUMERIC_PATTERN):
         self.rel = rel
-        self.attr_col_meta = attr_col_meta
-        self.unassigned_cols: set[str] = {meta.variable for meta in attr_col_meta}
+        self.col_meta = col_meta
+        self.numeric_pattern = numeric_pattern
+        self.unassigned_cols: set[str] = {meta.variable for meta in col_meta}
         self.cols_to_value_labels: dict[str, dict] = {}
         self.cols_to_attr_type: dict[str, str] = {}
 
@@ -254,21 +314,44 @@ class AttributeClassifier:
 
     def run(self) -> dict[str, str]:
         """Run the classification pipeline."""
-        self.assign_on_missing_value_labels()
-        if self.is_done:
-            return self.cols_to_attr_type
+        steps = [
+            self.assign_on_missing_value_labels,
+            self.assign_on_approx_distinct,
+            self.assign_on_all_nans,
+            self.assign_on_exact_distinct,
+        ]
+        for step in steps:
+            step()
+            if self.is_done:
+                break
 
-        self.assign_on_approx_distinct()
-        if self.is_done:
-            return self.cols_to_attr_type
-
-        self.assign_on_all_nans()
-        if self.is_done:
-            return self.cols_to_attr_type
-
-        self.assign_on_exact_distinct()
-
+        self.assign_on_non_numeric_strings()
         return self.cols_to_attr_type
+
+    def assign_on_non_numeric_strings(self) -> None:
+        """Reassign continuous VARCHAR columns to string if they hold non-numeric values.
+
+        NULL and blank values are ignored, so that blanks can still be treated as
+        missing in numeric columns.
+        """
+        candidate_cols = [
+            col
+            for col, type_ in self.cols_to_attr_type.items()
+            if type_ == ColumnType.CONTINUOUS and self.rel.select(col).types[0] == "VARCHAR"
+        ]
+        if len(candidate_cols) == 0:
+            return
+
+        queries = [
+            f"bool_or(NOT regexp_full_match({col}, '{self.numeric_pattern}') AND trim({col}) <> '') AS {col}"
+            for col in candidate_cols
+        ]
+        # an aggregate without groups returns exactly one row
+        has_non_numeric = self.rel.aggregate(", ".join(queries)).fetchall()[0]
+
+        for col, is_string in zip(candidate_cols, has_non_numeric, strict=True):
+            if is_string:
+                self.cols_to_attr_type[col] = ColumnType.STRING
 
     def assign_on_all_nans(self) -> None:
         """Assign continuous if either all rows are NaN or all rows are NULL.
@@ -295,14 +378,14 @@ class AttributeClassifier:
             n_null = count_nulls.select(col).fetchall()[0][0]
             if n_nan < 1.0 and n_null < 1.0:
                 continue
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
+            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
             self.unassigned_cols.remove(col)
 
     def assign_on_missing_value_labels(self) -> None:
         """Assign continuous the column has no value labels."""
-        for col_meta in self.attr_col_meta:
+        for col_meta in self.col_meta:
             if col_meta.value_labels is None:
-                self.cols_to_attr_type[col_meta.variable] = NoteAttributeType.CONTINUOUS
+                self.cols_to_attr_type[col_meta.variable] = ColumnType.CONTINUOUS
                 self.unassigned_cols.remove(col_meta.variable)
                 continue
             self.cols_to_value_labels[col_meta.variable] = col_meta.value_labels
@@ -319,7 +402,7 @@ class AttributeClassifier:
             confidence_length = N_SIGMA * APPROX_SD * reference_cardinality
             if approx_distinct_count <= reference_cardinality + confidence_length:
                 continue
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
+            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
             self.unassigned_cols.remove(col)
 
     def assign_on_exact_distinct(self) -> None:
@@ -329,9 +412,9 @@ class AttributeClassifier:
         for col in list(self.unassigned_cols):
             n_distinct = count_distincts.select(col).fetchall()[0][0]
             if n_distinct <= len(self.cols_to_value_labels[col]):
-                self.cols_to_attr_type[col] = NoteAttributeType.CATEGORICAL
+                self.cols_to_attr_type[col] = ColumnType.CATEGORICAL
             else:
-                self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
+                self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
             self.unassigned_cols.remove(col)
 
     def assign_remaining(self) -> None:
@@ -340,10 +423,10 @@ class AttributeClassifier:
             uniques = self.rel.select(col).distinct().fetchall()
             uniques = [x[0] for x in uniques]
             if set(uniques) == set(self.cols_to_value_labels[col].keys()):
-                self.cols_to_attr_type[col] = NoteAttributeType.CATEGORICAL
+                self.cols_to_attr_type[col] = ColumnType.CATEGORICAL
                 continue
-            logger.info("Residual column %s classified as %s.", col, NoteAttributeType.CONTINUOUS)
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
+            logger.info("Residual column %s classified as %s.", col, ColumnType.CONTINUOUS)
+            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
 
 
 def define_event_time_column(
@@ -478,7 +561,12 @@ def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
 def cast_identifier_columns(
     rel: DuckDBPyRelation, config: SilverConfig, design_lookup: dict, sav_meta_table: SavMetaTable
 ) -> DuckDBPyRelation:
-    """Cast all identifiers required for silver to BIGINT or ENUM."""
+    """Cast all identifiers required for silver to BIGINT, ENUM or VARCHAR.
+
+    String identifiers, for instance alphanumeric codes, are kept as VARCHAR.
+    Identifiers whose values are integers stored as strings are cast to BIGINT.
+    See :py:class:`~data_pipeline.silver.ColumnClassifier`.
+    """
     columns_to_cast = config.bronze_primary_key_columns
     if config.bronze_secondary_key_columns is not None:
         columns_to_cast += config.bronze_secondary_key_columns
@@ -487,16 +575,18 @@ def cast_identifier_columns(
         SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
         for col in columns_to_cast
     ]
-    cols_to_type = AttributeClassifier(rel, key_cols_meta).run()
+    cols_to_type = ColumnClassifier(rel, key_cols_meta, numeric_pattern=INTEGER_PATTERN).run()
 
     cast_query = []
     for column, type_ in cols_to_type.items():
-        if type_ == NoteAttributeType.CONTINUOUS:
+        if type_ == ColumnType.CONTINUOUS:
             cast_query += [f"CAST({column} AS BIGINT) AS {column}"]
-        elif type_ == NoteAttributeType.CATEGORICAL:
+        elif type_ == ColumnType.CATEGORICAL:
             value_labels = rel.select(column).distinct().order(column).fetchall()
             value_labels_str: list[str] = [f"'{x[0]}'" for x in value_labels]
             cast_query += [f"CAST({column} as ENUM({','.join(value_labels_str)})) AS {column}"]  # type: ignore[arg-type]
+        elif type_ == ColumnType.STRING:
+            cast_query += [f"CAST({column} AS VARCHAR) AS {column}"]
     full_query = f"* EXCLUDE({','.join(cols_to_type.keys())}), {','.join(cast_query)}"
     return rel.select(full_query)
 
@@ -515,9 +605,11 @@ def convert_to_silver(
          - DuckDB type
          - Description
        * - ``ENTITY_ID``
-         - ``BIGINT``
+         - ``BIGINT``, ``ENUM`` or ``VARCHAR``
          - Unique entity identifier. Can be persons, companies or other. Needs to be one
          of the entities in :py:data:`~data_pipeline.silver_schema.ENTITY_COLUMNS`.
+         String identifiers, such as alphanumeric codes, are ``VARCHAR``; composite
+         keys are a ``STRUCT`` of these types.
        * - ``EVENT``
          - ``VARCHAR``
          - Name of the event. Is the same for all rows in the file.
@@ -530,7 +622,7 @@ def convert_to_silver(
        * - ``NOTE``
          - ``STRUCT``
          - Event attributes; field names and types are inherited from the
-           bronze columns (continuous fields are ``FLOAT``).
+           bronze columns (continuous fields are ``FLOAT``, string fields are ``VARCHAR``).
 
     For example, a row may look like
     ``{PERSON_ID: 12345, DATE: 2025-06-04, RELATIONS: {DWELLING_ID: 3}, NOTE: {attr1: 10, attr2: "Amsterdam"}}``.
@@ -544,11 +636,12 @@ def convert_to_silver(
         1. Drops rows based on filter_col in the configuration
         2. Drops columns per the configuration
         3. All columns that are not dropped, used for timestamps, or primary/secondar
-        keys, become NOTE attributes. The type of the attribute -- continuous or categorical --
-        is inferred from the column's distribution and cardinality, compared to
-        the one declared in the metadata.
-        See :py:class:`~data_pipeline.silver.AttributeClassifier`.
+        keys, become NOTE attributes. The type of the attribute -- continuous, categorical
+        or string -- is inferred from the column's distribution and cardinality, compared to
+        the one declared in the metadata, and from whether string values are numeric.
+        See :py:class:`~data_pipeline.silver.ColumnClassifier`.
         4. In continuous NOTE attributes, declared missing values are converted to NULL.
+        String NOTE attributes are kept as is.
 
     The output table is ordered by:
         - primary key declared in the config
@@ -576,8 +669,9 @@ def convert_to_silver(
     Notes
     -----
     The function assumes that:
-        - the columns declared as primary keys can be cast to
-        BIGINT or ENUM without error.
+        - the columns declared as primary or secondary keys that are classified
+        as integer or categorical can be cast to BIGINT or ENUM without error.
+        Key columns with non-integer string values are kept as VARCHAR.
         - the file metadata have a non-NULL `ref_period` if the config defines
         a new event time column.
     """
@@ -611,12 +705,10 @@ def convert_to_silver(
 
     # Use the full table to avoid any accidental misclassification
     full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
-    classifier = AttributeClassifier(full_table_rel, attribute_columns_meta)
+    classifier = ColumnClassifier(full_table_rel, attribute_columns_meta)
     cols_to_attr_type = classifier.run()
 
-    continuous_col_meta = [
-        m for m in attribute_columns_meta if cols_to_attr_type[m.variable] == NoteAttributeType.CONTINUOUS
-    ]
+    continuous_col_meta = [m for m in attribute_columns_meta if cols_to_attr_type[m.variable] == ColumnType.CONTINUOUS]
     rel = cleanse_continuous(rel, continuous_col_meta)
     rel = convert_nans_to_null(rel, continuous_col_meta)
     rel = make_event_table(rel, config, list(cols_to_attr_type.keys()))

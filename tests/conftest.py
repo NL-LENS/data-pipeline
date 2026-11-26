@@ -22,6 +22,20 @@ class TestData:
         ids = [f"{x:09d}" for x in ids]
         return np.array(ids)
 
+    def make_alphanumeric_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
+        """Create an array of alphanumeric identifiers, such as "AB012345".
+
+        Each identifier has two uppercase letters followed by zero-padded digits.
+
+        Arguments:
+            max_id: The maximum number drawn for the digits. Using a lower number
+            leads to more repeated identifiers.
+        """
+        letters = self.rng.choice(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), size=(self.sample_size, 2))
+        numbers = self.rng.integers(1, max_id, size=self.sample_size)
+        ids = [f"{a}{b}{x:06d}" for (a, b), x in zip(letters, numbers, strict=True)]
+        return np.array(ids)
+
     def make_categorical(self, categories: list[str | int], probs: list[float] | None = None) -> np.ndarray:
         """Make a categorical array.
 

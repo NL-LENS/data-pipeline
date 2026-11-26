@@ -15,10 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Options to restrict bronze to subset of variables with `keep_vars`, and to process the `.sav`
   file fully in-memory, by setting `chunk_size=-1`. See [#113](https://github.com/NL-LENS/data-pipeline/pull/113)
   These are temporary work-arounds that may be removed in the future.
+- String columns, such as alphanumeric identifiers, can be used as primary and secondary keys
+  in silver. They are detected automatically and kept as `VARCHAR`; keys with integer values
+  are still cast to `BIGINT`, and short categorical keys to `ENUM`.
 
 ### Removed
 
 ### Changed
+- `AttributeClassifier` is renamed to `ColumnClassifier`, and `NoteAttributeType` to `ColumnType`,
+  since both now also apply to primary and secondary keys. `ColumnType` has a new member
+  `ColumnType.STRING` for VARCHAR columns with non-numeric values.
+- NOTE attributes with non-numeric string values are kept as `VARCHAR` in silver
+  and recorded as `"string"` in `event_note_types`. Before, they were cast to `FLOAT`,
+  which turned non-numeric values into NULL.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
 

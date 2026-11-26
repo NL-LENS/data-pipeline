@@ -18,6 +18,7 @@ from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import INTEGER_PATTERN
 from data_pipeline.silver import ColumnClassifier
+from data_pipeline.silver import ColumnStats
 from data_pipeline.silver import ColumnType
 from data_pipeline.silver import SilverConfig
 from data_pipeline.silver import convert_to_silver
@@ -33,6 +34,20 @@ def get_struct_fields_and_types(
     fields = [x[0] for x in fields_and_types]
     types = [x[1] for x in fields_and_types]
     return fields, types
+
+
+def make_column_meta(variable: str, value_labels: dict | None) -> SavColumnMeta:
+    """Create column metadata for classifier tests; only the variable and value labels matter."""
+    return SavColumnMeta(
+        variable=variable,
+        value_labels=value_labels,
+        # -- same for all
+        source_path=Path("some/path"),
+        source_filename=Path("file.sav"),
+        original_variable="some_var",
+        readstat_type="not_a_real_type",
+        description="",
+    )
 
 
 @pytest.fixture
@@ -121,18 +136,7 @@ class TestColumnClassifier(TestData):
             if config.value_label_keys:
                 current_labels = dict.fromkeys(config.value_label_keys, "")  # label value unused in this function
 
-            meta = SavColumnMeta(
-                variable=col,
-                value_labels=current_labels,
-                # -- same for all
-                source_path=Path("some/path"),
-                source_filename=Path("file.sav"),
-                original_variable="some_var",
-                readstat_type="not_a_real_type",
-                description="",
-            )
-
-            metadata.append(meta)
+            metadata.append(make_column_meta(col, current_labels))
 
         rel = con.from_arrow(pl.DataFrame(data_dict).to_arrow())
 
@@ -252,6 +256,63 @@ class TestColumnClassifier(TestData):
         result = ColumnClassifier(rel, col_meta, numeric_pattern=INTEGER_PATTERN).run()
         for col, config in input_dict.items():
             assert result[col] == config.expected_attr_type, f"column {col} incorrectly classified"
+
+    def test_classify_all_nan_or_null(self, db_con: DuckDBPyConnection):
+        """Test that a numeric column with value labels and only NaN and NULL values is continuous."""
+        rel = db_con.sql("SELECT CASE WHEN i % 2 = 0 THEN 'nan'::DOUBLE END AS x FROM range(1000) t(i)")
+        result = ColumnClassifier(rel, [make_column_meta("x", {99: "missing"})]).run()
+        assert result == {"x": ColumnType.CONTINUOUS}
+
+    def test_classify_empty_relation(self, db_con: DuckDBPyConnection):
+        """Test that classifying a relation without rows does not fail."""
+        rel = db_con.sql("SELECT 1.0::DOUBLE AS x, 'a'::VARCHAR AS y WHERE false")
+        col_meta = [make_column_meta("x", {99: "missing"}), make_column_meta("y", None)]
+        result = ColumnClassifier(rel, col_meta).run()
+        assert result == {"x": ColumnType.CONTINUOUS, "y": ColumnType.CONTINUOUS}
+
+    @pytest.mark.parametrize(
+        ("stats", "expected_type"),
+        [
+            (ColumnStats(n_labels=None), ColumnType.CONTINUOUS),
+            (ColumnStats(n_labels=None, has_non_numeric=True), ColumnType.STRING),
+            (ColumnStats(n_labels=3, approx_distinct=3, exact_distinct=3), ColumnType.CATEGORICAL),
+            (ColumnStats(n_labels=3, approx_distinct=4, exact_distinct=4), ColumnType.CONTINUOUS),
+            (ColumnStats(n_labels=3, approx_distinct=4, exact_distinct=4, has_non_numeric=True), ColumnType.STRING),
+            (ColumnStats(n_labels=3, approx_distinct=50), ColumnType.CONTINUOUS),
+            (
+                ColumnStats(n_labels=3, approx_distinct=2, exact_distinct=2, has_non_numeric=True),
+                ColumnType.CATEGORICAL,
+            ),
+        ],
+        ids=[
+            "no_labels",
+            "no_labels_non_numeric",
+            "within_labels",
+            "more_values_than_labels",
+            "more_values_than_labels_non_numeric",
+            "no_exact_count",
+            "categorical_non_numeric",
+        ],
+    )
+    def test_column_stats_classify(self, stats: ColumnStats, expected_type: ColumnType):
+        """Test the classification rule on precomputed statistics."""
+        assert stats.classify() == expected_type
+
+    @pytest.mark.parametrize(
+        ("stats", "expected"),
+        [
+            (ColumnStats(n_labels=None, approx_distinct=1), False),
+            (ColumnStats(n_labels=10, approx_distinct=10), True),
+            # error margin: 10 * (1 + N_SIGMA * APPROX_SD) = 17.8
+            (ColumnStats(n_labels=10, approx_distinct=17), True),
+            (ColumnStats(n_labels=10, approx_distinct=18), False),
+            (ColumnStats(n_labels=10, approx_distinct=1, all_missing=True), False),
+        ],
+        ids=["no_labels", "equal_to_labels", "within_margin", "beyond_margin", "all_missing"],
+    )
+    def test_column_stats_needs_exact_count(self, stats: ColumnStats, expected: bool):
+        """Test which columns need an exact distinct count."""
+        assert stats.needs_exact_count == expected
 
 
 config_with_existing_time_col = SilverConfig(

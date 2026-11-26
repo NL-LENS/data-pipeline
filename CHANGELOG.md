@@ -28,8 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - NOTE attributes with non-numeric string values are kept as `VARCHAR` in silver
   and recorded as `"string"` in `event_note_types`. Before, they were cast to `FLOAT`,
   which turned non-numeric values into NULL.
+- `ColumnClassifier` now computes its statistics in one profiling query plus one exact
+  distinct count for the undecided columns, and applies the rule in `ColumnStats.classify`.
+  The `assign_on_*` step methods and the unused `assign_remaining` are removed.
+  Numeric columns with value labels that contain only NaN and NULL values are now
+  continuous; before, they were classified as categorical.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
+
+### Fixed
+- `ColumnClassifier` no longer fails with a `TypeError` on a relation without rows.
 
 
 ## [0.0.1] - 2026-11-11

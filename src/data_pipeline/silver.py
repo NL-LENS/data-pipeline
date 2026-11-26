@@ -59,7 +59,7 @@ Matches, for instance, ``"42"``, ``" -3.14 "``, ``"+.5"``, ``"1.2e-05"`` and ``"
 Does not match ``""``, ``"AB123"``, ``"12,5"`` (decimal comma), ``"1_000"``, ``"nan"``,
 ``"inf"``, ``"0x1F"`` or ``"2003-04-05"``.
 
-See :py:meth:`~data_pipeline.silver.ColumnClassifier.assign_on_non_numeric_strings`.
+See :py:class:`~data_pipeline.silver.ColumnClassifier`.
 """
 
 INTEGER_PATTERN = r"\s*[+-]?\d+\s*"
@@ -78,7 +78,7 @@ lost once such a key is cast to BIGINT. Does not match ``""``, ``"12.5"``, ``"1E
 ``"AB123"``, so key columns with such values are kept as VARCHAR instead of being
 rounded or failing the cast to BIGINT.
 
-See :py:meth:`~data_pipeline.silver.ColumnClassifier.assign_on_non_numeric_strings`.
+See :py:class:`~data_pipeline.silver.ColumnClassifier`.
 """
 
 
@@ -261,6 +261,55 @@ class SilverConfig:
         return self.event_time_col is not None
 
 
+@dataclass
+class ColumnStats:
+    """Statistics of one column, from which :py:class:`ColumnClassifier` derives its type.
+
+    Parameters
+    ----------
+    n_labels
+        Number of value labels declared in the .sav metadata, or None if the
+        column has none.
+    approx_distinct
+        Approximate count of distinct values. Only computed for columns with value labels.
+    all_missing
+        True if the column is numeric and all its values are NaN or NULL.
+        Only computed for columns with value labels.
+    has_non_numeric
+        True if the column is VARCHAR and at least one value that is neither NULL
+        nor blank does not match the numeric pattern of the classifier.
+    exact_distinct
+        Exact count of distinct values. Only computed if
+        :py:attr:`~data_pipeline.silver.ColumnStats.needs_exact_count` is True.
+    """
+
+    n_labels: int | None
+    approx_distinct: int = 0
+    all_missing: bool = False
+    has_non_numeric: bool = False
+    exact_distinct: int | None = None
+
+    @property
+    def needs_exact_count(self) -> bool:
+        """True if only the exact distinct count can decide whether the column is categorical.
+
+        This is the case for columns with value labels that are not all missing,
+        and whose approximate distinct count is within the error margin of the
+        number of value labels.
+        """
+        if self.n_labels is None or self.all_missing:
+            return False
+        return self.approx_distinct <= self.n_labels * (1 + N_SIGMA * APPROX_SD)
+
+    def classify(self) -> ColumnType:
+        """Return the type of the column."""
+        if self.n_labels is not None and self.exact_distinct is not None and self.exact_distinct <= self.n_labels:
+            return ColumnType.CATEGORICAL
+        if self.has_non_numeric:
+            return ColumnType.STRING
+        return ColumnType.CONTINUOUS
+
+
 class ColumnClassifier:
     """Classifier for columns: primary/secondary keys and event attributes.
 
@@ -279,154 +328,86 @@ class ColumnClassifier:
 
     Notes
     -----
-    Columns are classified as categorical if the set of unique values
-    in the column matches the set of categories in the .sav metadata.
+    A column is classified as categorical if all of the following hold:
+        - it has value labels in the .sav metadata.
+        - its approximate count of distinct values is at most the number of value
+        labels plus :py:data:`~data_pipeline.silver.N_SIGMA` standard deviations.
+        The standard deviation is assumed to be :py:data:`~data_pipeline.silver.APPROX_SD`
+        of the number of value labels, which is conservative.
+        - it is not a numeric column whose values are all NaN or NULL. Such columns
+        hold variables that were not measured but retroactively added to the design schema.
+        - its exact count of distinct values is at most the number of value labels.
 
-    In practice, columns are sequentially classified as:
-        - continuous if their metadata has no value label
-        - continuous if the approximate count of unique
-        values is more than :py:data:`~data_pipeline.silver.N_SIGMA`
-        standard deviations of the reference cardinality. The standard deviation
-        is assumed to be :py:data:`~data_pipeline.silver.APPROX_SD` of the
-        reference cardinality in the metadata, which is conservative.
-        - continuous if the column is of numeric type and has all NaNs.
-        - categorical if the exact count of unique values is less or equal the
-        number of declared categories
-        - continuous otherwise
+    Any other column is classified as string if it is of VARCHAR type and at least
+    one value that is neither NULL nor blank does not match `numeric_pattern`, for
+    instance alphanumeric identifiers such as "AB12345". Otherwise, it is
+    classified as continuous.
 
-    Finally, continuous columns of VARCHAR type are reclassified as string
-    if at least one value that is neither NULL nor blank does not match
-    `numeric_pattern`, for instance alphanumeric identifiers such as "AB12345".
+    The statistics are computed with two queries: one aggregate with the approximate
+    distinct counts, the missingness and the string check of all columns, and one
+    exact distinct count for only the columns that the first query cannot decide.
+    See :py:class:`~data_pipeline.silver.ColumnStats`.
     """
 
     def __init__(self, rel: DuckDBPyRelation, col_meta: list[SavColumnMeta], numeric_pattern: str = NUMERIC_PATTERN):
         self.rel = rel
         self.col_meta = col_meta
         self.numeric_pattern = numeric_pattern
-        self.unassigned_cols: set[str] = {meta.variable for meta in col_meta}
-        self.cols_to_value_labels: dict[str, dict] = {}
-        self.cols_to_attr_type: dict[str, str] = {}
-
-    @property
-    def is_done(self) -> bool:
-        """If True, no unassigned columns are left."""
-        return len(self.unassigned_cols) == 0
 
     def run(self) -> dict[str, str]:
-        """Run the classification pipeline."""
-        steps = [
-            self.assign_on_missing_value_labels,
-            self.assign_on_approx_distinct,
-            self.assign_on_all_nans,
-            self.assign_on_exact_distinct,
-        ]
-        for step in steps:
-            step()
-            if self.is_done:
-                break
+        """Classify the columns.
 
-        self.assign_on_non_numeric_strings()
-        return self.cols_to_attr_type
-
-    def assign_on_non_numeric_strings(self) -> None:
-        """Reassign continuous VARCHAR columns to string if they hold non-numeric values.
-
-        NULL and blank values are ignored, so that blanks can still be treated as
-        missing in numeric columns.
+        Returns
+        -------
+        dict[str, str]
+            Mapping of column names to their :py:class:`~data_pipeline.silver.ColumnType`.
         """
-        candidate_cols = [
-            col
-            for col, type_ in self.cols_to_attr_type.items()
-            if type_ == ColumnType.CONTINUOUS and self.rel.select(col).types[0] == "VARCHAR"
-        ]
-        if len(candidate_cols) == 0:
-            return
+        stats = self.profile()
+        self.count_exact_distinct(stats)
+        return {col: col_stats.classify() for col, col_stats in stats.items()}
 
-        queries = [
-            f"bool_or(NOT regexp_full_match({col}, '{self.numeric_pattern}') AND trim({col}) <> '') AS {col}"
-            for col in candidate_cols
-        ]
+    def profile(self) -> dict[str, ColumnStats]:
+        """Compute the statistics of all columns, except the exact distinct counts, in one query."""
+        col_types = dict(zip(self.rel.columns, self.rel.types, strict=True))
+        stats = {
+            meta.variable: ColumnStats(n_labels=None if meta.value_labels is None else len(meta.value_labels))
+            for meta in self.col_meta
+        }
+
+        queries: list[str] = []
+        targets: list[tuple[str, str]] = []  # (column, ColumnStats field) filled by each query
+        for col, col_stats in stats.items():
+            if col_stats.n_labels is not None:
+                queries.append(f"approx_count_distinct({col})")
+                targets.append((col, "approx_distinct"))
+                if col_types[col] in DUCKDB_NUMERIC_TYPES:
+                    # count(*) with FILTER returns 0, not NULL, when all values are NULL or there are no rows
+                    queries.append(f"count(*) FILTER (WHERE NOT isnan({col})) = 0")
+                    targets.append((col, "all_missing"))
+            if col_types[col] == "VARCHAR":
+                queries.append(
+                    f"bool_or(NOT regexp_full_match({col}, '{self.numeric_pattern}') AND trim({col}) <> '') IS TRUE"
+                )
+                targets.append((col, "has_non_numeric"))
+
+        if len(queries) == 0:
+            return stats
+
         # an aggregate without groups returns exactly one row
-        has_non_numeric = self.rel.aggregate(", ".join(queries)).fetchall()[0]
+        values = self.rel.aggregate(", ".join(queries)).fetchall()[0]
+        for (col, field), value in zip(targets, values, strict=True):
+            setattr(stats[col], field, value)
+        return stats
 
-        for col, is_string in zip(candidate_cols, has_non_numeric, strict=True):
-            if is_string:
-                self.cols_to_attr_type[col] = ColumnType.STRING
-
-    def assign_on_all_nans(self) -> None:
-        """Assign continuous if either all rows are NaN or all rows are NULL.
-
-        This is for variables that were not measured but retroactively added to the
-        design schema.
-        """
-        candidate_cols = [col for col in self.unassigned_cols if self.rel.select(col).types[0] in DUCKDB_NUMERIC_TYPES]
-        if len(candidate_cols) == 0:
+    def count_exact_distinct(self, stats: dict[str, ColumnStats]) -> None:
+        """Add the exact distinct count to the columns that need it, in one query."""
+        cols = [col for col, col_stats in stats.items() if col_stats.needs_exact_count]
+        if len(cols) == 0:
             return
 
-        nan_queries = [f"CASE WHEN isnan({x}) THEN 1 ELSE 0 END AS {x}" for x in candidate_cols]
-        nan_query_sql = ",".join(nan_queries)
-
-        null_queries = [f"CASE WHEN {x} IS NULL THEN 1 ELSE 0 END AS {x}" for x in candidate_cols]
-        null_query_sql = ",".join(null_queries)
-
-        aggregation_queries = ",".join([f"MEAN({x}) AS {x}" for x in candidate_cols])
-        count_nans = self.rel.select(nan_query_sql).aggregate(aggregation_queries)
-        count_nulls = self.rel.select(null_query_sql).aggregate(aggregation_queries)
-
-        for col in candidate_cols:
-            n_nan = count_nans.select(col).fetchall()[0][0]
-            n_null = count_nulls.select(col).fetchall()[0][0]
-            if n_nan < 1.0 and n_null < 1.0:
-                continue
-            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_on_missing_value_labels(self) -> None:
-        """Assign continuous the column has no value labels."""
-        for col_meta in self.col_meta:
-            if col_meta.value_labels is None:
-                self.cols_to_attr_type[col_meta.variable] = ColumnType.CONTINUOUS
-                self.unassigned_cols.remove(col_meta.variable)
-                continue
-            self.cols_to_value_labels[col_meta.variable] = col_meta.value_labels
-
-    def assign_on_approx_distinct(self) -> None:
-        """Assign continuous if the approximate cardinality is high enough."""
-        col_queries = [f"approx_count_distinct({col}) AS {col}" for col in self.cols_to_value_labels]
-        approx_distinct_rel = self.rel.aggregate(", ".join(col_queries)).execute()
-
-        for col, value_labels in self.cols_to_value_labels.items():
-            approx_distinct_count = approx_distinct_rel.select(col).fetchall()[0][0]
-
-            reference_cardinality = len(value_labels)
-            confidence_length = N_SIGMA * APPROX_SD * reference_cardinality
-            if approx_distinct_count <= reference_cardinality + confidence_length:
-                continue
-            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_on_exact_distinct(self) -> None:
-        """Assign continuous if the exact cardinality count."""
-        count_distincts = self.rel.aggregate(f"COUNT(DISTINCT COLUMNS({list(self.unassigned_cols)}))")
-
-        for col in list(self.unassigned_cols):
-            n_distinct = count_distincts.select(col).fetchall()[0][0]
-            if n_distinct <= len(self.cols_to_value_labels[col]):
-                self.cols_to_attr_type[col] = ColumnType.CATEGORICAL
-            else:
-                self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_remaining(self) -> None:
-        """Assign remaining columns."""
-        for col in list(self.unassigned_cols):
-            uniques = self.rel.select(col).distinct().fetchall()
-            uniques = [x[0] for x in uniques]
-            if set(uniques) == set(self.cols_to_value_labels[col].keys()):
-                self.cols_to_attr_type[col] = ColumnType.CATEGORICAL
-                continue
-            logger.info("Residual column %s classified as %s.", col, ColumnType.CONTINUOUS)
-            self.cols_to_attr_type[col] = ColumnType.CONTINUOUS
+        values = self.rel.aggregate(", ".join(f"COUNT(DISTINCT {col})" for col in cols)).fetchall()[0]
+        for col, n_distinct in zip(cols, values, strict=True):
+            stats[col].exact_distinct = n_distinct
 
 
 def define_event_time_column(

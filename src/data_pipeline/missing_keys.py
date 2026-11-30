@@ -150,8 +150,10 @@ class KeyColumnProfile:
         queries.append(
             (
                 "max_length",
-                f"max(length({self.text(column)})) FILTER (WHERE {has_digit} "
-                f"AND NOT regexp_full_match({self.text(column)}, '9+') AND {unlabelled})",
+                (
+                    f"max(length({self.text(column)})) FILTER (WHERE {has_digit} "
+                    f"AND NOT regexp_full_match({self.text(column)}, '9+') AND {unlabelled})"
+                ),
             )
         )
         return queries
@@ -266,8 +268,10 @@ class MissingKeyReport:
     def __str__(self) -> str:
         """Summarise the dropped rows and the missing values of each key column."""
         lines = [
-            f"Dropped {self.n_rows_dropped:,} of {self.n_rows:,} rows ({self.frac_dropped:.1%}) "
-            "with a missing primary key."
+            (
+                f"Dropped {self.n_rows_dropped:,} of {self.n_rows:,} rows ({self.frac_dropped:.1%}) "
+                "with a missing primary key."
+            )
         ]
         for col, n_missing in self.n_missing.items():
             if n_missing == 0:

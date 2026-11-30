@@ -80,6 +80,18 @@ DUCKDB_NUMERIC_TYPES = [
     "DOUBLE",
 ]
 
+DUCKDB_TEMPORAL_TYPES = [
+    "DATE",
+    "TIME",
+    "TIME_NS",
+    "TIME WITH TIME ZONE",
+    "TIMESTAMP",
+    "TIMESTAMP_S",
+    "TIMESTAMP_MS",
+    "TIMESTAMP_NS",
+    "TIMESTAMP WITH TIME ZONE",
+]
+
 
 def cast_union_types(field_type_arguments: tuple[Any, ...], value: Any) -> Any:  # noqa: ANN401
     """Cast `value` to permissible types according to declared field_type_arguments.

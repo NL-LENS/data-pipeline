@@ -234,6 +234,31 @@ class TestColumnClassifier(TestData):
 
     # AI-generated (Claude Opus 5.5)
     @pytest.mark.parametrize(
+        "value_labels",
+        [None, {"265621593600.0": "unknown"}],
+        ids=["no_labels", "with_labels"],
+    )
+    @pytest.mark.parametrize(
+        "duckdb_type",
+        [
+            "DATE",
+            "TIME",
+            "TIME_NS",
+            "TIME WITH TIME ZONE",
+            "TIMESTAMP",
+            "TIMESTAMP_S",
+            "TIMESTAMP_MS",
+            "TIMESTAMP_NS",
+            "TIMESTAMP WITH TIME ZONE",
+        ],
+    )
+    def test_classify_temporal(self, db_con: DuckDBPyConnection, duckdb_type: str, value_labels: dict | None):
+        """Test that date and time columns are temporal, also if there are as many labels as distinct values."""
+        rel = db_con.sql(f"SELECT CAST(NULL AS {duckdb_type}) AS x")
+        result = ColumnClassifier(rel, [make_column_meta("x", value_labels)]).run()
+        assert result == {"x": ColumnType.TEMPORAL}
+
+    @pytest.mark.parametrize(
         ("stats", "expected_type"),
         [
             (ColumnStats(n_labels=None), ColumnType.CONTINUOUS),
@@ -246,6 +271,7 @@ class TestColumnClassifier(TestData):
                 ColumnStats(n_labels=3, approx_distinct=2, exact_distinct=2, has_non_numeric=True),
                 ColumnType.CATEGORICAL,
             ),
+            (ColumnStats(n_labels=3, exact_distinct=3, is_temporal=True), ColumnType.TEMPORAL),
         ],
         ids=[
             "no_labels",
@@ -255,6 +281,7 @@ class TestColumnClassifier(TestData):
             "more_values_than_labels_non_numeric",
             "no_exact_count",
             "categorical_non_numeric",
+            "temporal_within_labels",
         ],
     )
     def test_column_stats_classify(self, stats: ColumnStats, expected_type: ColumnType):
@@ -271,8 +298,9 @@ class TestColumnClassifier(TestData):
             (ColumnStats(n_labels=10, approx_distinct=17), True),
             (ColumnStats(n_labels=10, approx_distinct=18), False),
             (ColumnStats(n_labels=10, approx_distinct=1, all_missing=True), False),
+            (ColumnStats(n_labels=10, is_temporal=True), False),
         ],
-        ids=["no_labels", "equal_to_labels", "within_margin", "beyond_margin", "all_missing"],
+        ids=["no_labels", "equal_to_labels", "within_margin", "beyond_margin", "all_missing", "temporal"],
     )
     def test_column_stats_needs_exact_count(self, stats: ColumnStats, expected: bool):
         """Test which columns need an exact distinct count."""

@@ -1,19 +1,27 @@
 from datetime import UTC
+from datetime import date
 from datetime import datetime
+from datetime import time
+from datetime import timedelta
 from pathlib import Path
 import duckdb
 import duckdb.sqltypes
 import numpy as np
 import polars as pl
 import polars.testing
+import pyreadstat
 import pytest
 from _duckdb import DuckDBPyConnection
 from data_pipeline import silver_schema
+from data_pipeline.bronze import ingest_source
+from data_pipeline.column_classifier import ColumnType
+from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import cast_identifier_columns
 from data_pipeline.silver import cleanse_continuous
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
@@ -528,6 +536,75 @@ def test_cleanse_continuous_keeps_large_integers(
 
     assert result.types == ["DOUBLE"], "Continuous attribute should be DOUBLE"
     assert [row[0] for row in result.fetchall()] == expected, "Values changed"
+
+
+def test_cast_identifier_columns_rejects_temporal_key(db_con: DuckDBPyConnection):
+    """A date key raises an error, rather than being left out of the result."""
+    rel = db_con.sql("SELECT DATE '2000-01-01' AS DATE_KEY, 1 AS ATTR")
+    with pytest.raises(RuntimeError, match="DATE_KEY"):
+        cast_identifier_columns(rel, [make_column_meta("DATE_KEY", None)])
+
+
+class TestTemporalAttributes(TestData):
+    """Test date and time attributes from a .sav file, through bronze, to silver."""
+
+    source_filename: Path = Path("DESIGN2024V1.sav")
+    attributes: tuple[str, ...] = ("DATE_ATTR", "DATETIME_ATTR", "TIME_ATTR", "LABELLED_DATE_ATTR")
+
+    @pytest.fixture
+    def bronze_data(self, db_file: Path, tmp_path: Path) -> pl.DataFrame:
+        """Write and ingest a .sav file with date and time columns, and return the bronze data."""
+        n_rows = 100
+        dates = [date(1980, 1, 1) + timedelta(days=i) for i in range(n_rows)]
+
+        # pyreadstat writes wrong label keys for columns of dates. Hence, write the numbers that
+        # SPSS stores, which are seconds since 1582-10-14, and declare the column format as date.
+        spss_seconds = [(d - date(1582, 10, 14)).total_seconds() for d in [*dates[1:], date(9999, 12, 31)]]
+
+        data = pl.DataFrame(
+            {
+                "RINPERSOON": [f"{i:09d}" for i in range(1, n_rows + 1)],
+                "DATE_ATTR": [None, *dates[1:]],
+                "DATETIME_ATTR": [datetime.combine(d, time(12, 30)) for d in dates],
+                "TIME_ATTR": [time(i % 24, 15) for i in range(n_rows)],
+                "LABELLED_DATE_ATTR": spss_seconds,
+            }
+        )
+        pyreadstat.write_sav(
+            data,
+            tmp_path / self.source_filename,
+            variable_format={"LABELLED_DATE_ATTR": "DATE11"},
+            variable_value_labels={"LABELLED_DATE_ATTR": {spss_seconds[-1]: "unknown"}},
+        )
+
+        bronze_file = tmp_path / "bronze.parquet"
+        run_init(tmp_path, db_file)
+        ingest_source(SourceManifest(db_file), tmp_path, self.source_filename, bronze_file)
+        return pl.read_parquet(bronze_file)
+
+    def test_temporal_attributes_are_kept(
+        self, bronze_data: pl.DataFrame, db_file: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ):
+        """Date and time attributes keep their values and types, also if they have value labels."""
+        expected = bronze_data.select(self.attributes)
+        assert all(dtype.is_temporal() for dtype in expected.dtypes), "Bronze should have date and time columns"
+
+        dest_path = tmp_path / "silver.parquet"
+        silver_meta = convert_to_silver(
+            source_manifest=SourceManifest(db_file),
+            source_path=tmp_path,
+            source_filename=self.source_filename,
+            dest_path=dest_path,
+            config=SilverConfig(primary_key={"person": "RINPERSOON"}, event_name="event", apply_event_time="01-01"),
+        )
+
+        # both are ordered by RINPERSOON, which is unique
+        result = pl.read_parquet(dest_path).select(silver_schema.NOTE_COLUMN).unnest(silver_schema.NOTE_COLUMN)
+        pl.testing.assert_frame_equal(result.select(self.attributes), expected)
+
+        assert silver_meta.event_note_types == dict.fromkeys(self.attributes, ColumnType.TEMPORAL)
+        assert "LABELLED_DATE_ATTR" in caplog.text, "Ignored value labels should be logged"
+        assert "TIME_ATTR" not in caplog.text, "Columns without value labels should not be logged"
 
 
 class TestMakeEventTable(TestData):

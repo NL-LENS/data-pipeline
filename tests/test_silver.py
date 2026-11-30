@@ -67,6 +67,7 @@ config_without_dropping_cols = SilverConfig(
 )
 
 
+# AI-generated (Claude Opus 5.5)
 config_with_string_primary_key = SilverConfig(
     primary_key={"person": "ALNUM_ID"},
     event_name="income",
@@ -76,6 +77,7 @@ config_with_string_primary_key = SilverConfig(
 )
 
 
+# AI-generated (Claude Opus 5.5)
 config_with_string_secondary_key = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -86,6 +88,7 @@ config_with_string_secondary_key = SilverConfig(
 )
 
 
+# AI-edited (Claude Opus 5.5): expected_relations_type, and the cases with string keys
 @pytest.mark.parametrize(
     ("config", "expected_primary_key_type", "expected_relations_type"),
     [
@@ -109,6 +112,7 @@ class TestSilver(TestData):
     """Class for testing bronze->silver conversion."""
 
     bronze_ref_year: int = 2024
+    # AI-generated (Claude Opus 5.5): both tuples of markers
     rinpersoon_markers: tuple[str, ...] = ("", "   ", "-", "ONBEKEND", "999999999")
     alnum_id_markers: tuple[str, ...] = ("", "-", "99999999")
 
@@ -121,6 +125,7 @@ class TestSilver(TestData):
             "bronze_file": tmp_path / "bronze.parquet",
         }
 
+    # AI-edited (Claude Opus 5.5): ALNUM_ID column, and markers for missing keys
     def create_bronze_data(self, input_paths: dict[str, Path], config: SilverConfig) -> None:
         """Bronze data used is input for silver.
 
@@ -194,6 +199,7 @@ class TestSilver(TestData):
         data = pl.DataFrame(data_dict)
         data.write_parquet(input_paths["bronze_file"])
 
+    # AI-edited (Claude Opus 5.5): metadata of ALNUM_ID
     @pytest.fixture
     def metadata_db(self, db_file: Path, input_paths: dict[str, Path]) -> None:
         """Metadata corresponding to the bronze data."""
@@ -385,6 +391,7 @@ class TestSilver(TestData):
         ]
         table.insert_many(column_list)
 
+    # AI-edited (Claude Opus 5.5): expected_relations_type, RINPERSOON cast, and checks of string and missing values
     @pytest.mark.usefixtures("metadata_db")
     def test_convert_to_silver(  # noqa: PLR0913, PLR0917
         self,

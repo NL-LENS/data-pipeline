@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 MAX_FRAC_DROP_DATE_CONVERSION = 0.2
 
 
+# AI-generated (Claude Opus 5.5)
 MAX_FRAC_DROP_MISSING_KEYS = 0.2
 """Largest fraction of rows that :py:func:`drop_missing_keys` may drop for a missing primary key.
 
@@ -61,6 +62,7 @@ class Filter:
         return cls(column, value)
 
 
+# AI-edited (Claude Opus 5.5): types of the primary and secondary keys in the docstring
 class SilverConfig:
     """Config for silver processing.
 
@@ -333,6 +335,7 @@ def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
     return rel.filter(query)
 
 
+# AI-generated (Claude Opus 5.5)
 def drop_missing_keys(
     rel: DuckDBPyRelation, config: SilverConfig, key_cols_meta: list[SavColumnMeta]
 ) -> DuckDBPyRelation:
@@ -367,6 +370,7 @@ def drop_missing_keys(
     return rel
 
 
+# AI-edited (Claude Opus 5.5): new signature and docstring, VARCHAR keys, and no NULL in the ENUM members
 def cast_identifier_columns(rel: DuckDBPyRelation, key_cols_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
     """Cast all identifiers required for silver to BIGINT, ENUM or VARCHAR.
 
@@ -398,6 +402,7 @@ def cast_identifier_columns(rel: DuckDBPyRelation, key_cols_meta: list[SavColumn
     return rel.select(full_query)
 
 
+# AI-edited (Claude Opus 5.5): metadata and missing values of the keys, use of ColumnClassifier, and the docstring
 def convert_to_silver(
     source_manifest: SourceManifest, source_path: Path, source_filename: Path, dest_path: Path, config: SilverConfig
 ) -> SilverMetaRecord:

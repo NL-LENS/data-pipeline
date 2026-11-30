@@ -24,6 +24,7 @@ N_SIGMA = 6
 APPROX_SD = 0.13
 
 
+# AI-generated (Claude Opus 5.5)
 NUMERIC_PATTERN = r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*"
 r"""Regular expression selecting VARCHAR values that are numbers, used for NOTE attributes.
 
@@ -45,6 +46,7 @@ See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
 """
 
 
+# AI-generated (Claude Opus 5.5)
 INTEGER_PATTERN = r"\s*[+-]?\d+\s*"
 r"""Regular expression selecting VARCHAR values that are integers, used for primary and secondary keys.
 
@@ -65,6 +67,7 @@ See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
 """
 
 
+# AI-edited (Claude Opus 5.5): renamed from NoteAttributeType, added STRING and extended the docstring
 class ColumnType(StrEnum):
     """Encodes types of columns: note attributes as well as primary and secondary keys.
 
@@ -79,6 +82,7 @@ class ColumnType(StrEnum):
     STRING = "string"
 
 
+# AI-generated (Claude Opus 5.5)
 @dataclass
 class ColumnStats:
     """Statistics of one column, from which :py:class:`ColumnClassifier` derives its type.
@@ -128,6 +132,7 @@ class ColumnStats:
         return ColumnType.CONTINUOUS
 
 
+# AI-edited (Claude Opus 5.5): rewritten from the hand-written AttributeClassifier
 class ColumnClassifier:
     """Classifier for columns: primary/secondary keys and event attributes.
 

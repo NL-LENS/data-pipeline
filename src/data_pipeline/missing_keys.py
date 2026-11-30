@@ -2,11 +2,7 @@
 
 import math
 from dataclasses import dataclass
-from dataclasses import field
 from _duckdb import DuckDBPyRelation
-from data_pipeline.column_classifier import INTEGER_PATTERN
-from data_pipeline.column_classifier import ColumnClassifier
-from data_pipeline.column_classifier import ColumnType
 from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
 from data_pipeline.schemas import SavColumnMeta
 
@@ -22,6 +18,16 @@ MIN_PLACEHOLDER_DIGITS = 4
 """Smallest number of nines in a placeholder code for a missing key, such as ``9999`` or ``999999999``.
 
 Shorter codes, such as ``99``, are too often valid values. See :py:class:`MissingKeyDetector`.
+"""
+
+
+MAX_FRAC_MISSING_LABELS = 0.1
+"""Largest number of value labels of a key, as a fraction of its distinct unlabelled values,
+for the labels to declare missing values.
+
+Identifiers have many distinct values, of which only a few, such as ``999999999``, have a label.
+A key with more labels has labels for its categories, such as municipality codes, even if
+some of its values have no label. See :py:class:`MissingKeyDetector`.
 """
 
 
@@ -56,30 +62,24 @@ class KeyColumnProfile:
         Metadata of the column.
     duckdb_type
         DuckDB type of the column in bronze, such as ``"VARCHAR"`` or ``"DOUBLE"``.
+    n_unlabelled
+        Number of distinct unlabelled values that rules 1 and 2 do not mark as missing.
     n_with_digit
         Number of distinct unlabelled VARCHAR values with a digit.
-    n_without_digit
-        Number of distinct unlabelled VARCHAR values with a letter but no digit.
     max_length
         Length of the longest unlabelled value with a digit that is not all nines,
         or None if the column has no such value.
     missing_values
         The missing values, with NULL as None, and their number of rows;
         None until :py:meth:`MissingKeyDetector.find_missing` has listed them.
-    labelled_values
-        The values of the column that have a value label, and their number of rows.
-    labels_are_missing
-        Whether the value labels declare missing values (rule 5), rather than categories.
     """
 
     meta: SavColumnMeta
     duckdb_type: str
+    n_unlabelled: int = 0
     n_with_digit: int = 0
-    n_without_digit: int = 0
     max_length: int | None = None
     missing_values: dict | None = None
-    labelled_values: dict = field(default_factory=dict)
-    labels_are_missing: bool = False
 
     @property
     def name(self) -> str:
@@ -99,8 +99,20 @@ class KeyColumnProfile:
     @property
     def is_numbered(self) -> bool:
         """Whether the column is a VARCHAR key whose values nearly all have a digit (rule 3)."""
-        n_distinct = self.n_with_digit + self.n_without_digit
-        return self.is_varchar and n_distinct > 0 and self.n_with_digit >= MIN_FRAC_DIGIT_KEY_VALUES * n_distinct
+        return (
+            self.is_varchar
+            and self.n_unlabelled > 0
+            and self.n_with_digit >= MIN_FRAC_DIGIT_KEY_VALUES * self.n_unlabelled
+        )
+
+    @property
+    def labels_are_missing(self) -> bool:
+        """Whether the value labels declare missing values (rule 5), rather than categories.
+
+        Counts all labels in the metadata, whether or not their values occur in the column.
+        """
+        n_labels = len(self.meta.value_labels or {})
+        return 0 < n_labels <= MAX_FRAC_MISSING_LABELS * self.n_unlabelled
 
     def text(self, column: str) -> str:
         """Return SQL for the value as text: trimmed if VARCHAR, else as an integer (NULL if not integral)."""
@@ -125,16 +137,16 @@ class KeyColumnProfile:
         unlabelled = f"NOT {self.is_labelled(column)}"
         # trimming does not change whether a value has a digit, so VARCHAR checks the raw value
         has_digit = f"regexp_matches({column if self.is_varchar else self.text(column)}, '[0-9]')"
-        queries = []
         if self.is_varchar:
-            has_letter_or_digit = f"regexp_matches({column}, '{LETTER_OR_DIGIT_PATTERN}')"
-            queries += [
-                ("n_with_digit", f"count(*) FILTER (WHERE {has_digit} AND {unlabelled})"),
-                (
-                    "n_without_digit",
-                    f"count(*) FILTER (WHERE {has_letter_or_digit} AND NOT {has_digit} AND {unlabelled})",
-                ),
-            ]
+            not_missing = f"regexp_matches({column}, '{LETTER_OR_DIGIT_PATTERN}')"
+        elif self.is_float:
+            not_missing = f"NOT isnan({column})"
+        else:
+            not_missing = f"{column} IS NOT NULL"
+
+        queries = [("n_unlabelled", f"count(*) FILTER (WHERE {not_missing} AND {unlabelled})")]
+        if self.is_varchar:
+            queries.append(("n_with_digit", f"count(*) FILTER (WHERE {has_digit} AND {unlabelled})"))
         queries.append(
             (
                 "max_length",
@@ -296,24 +308,24 @@ class MissingKeyDetector:
     4. a placeholder code of at least :py:data:`MIN_PLACEHOLDER_DIGITS` nines, such as
        ``999999999``, that is at least as long as the longest other value with a digit,
        so that ``9999`` is kept among identifiers of 7 digits;
-    5. a labelled value, if the key has value labels but is not categorical: the value
-       labels of such a column declare its missing values.
-       See :py:class:`~data_pipeline.schemas.SavColumnMeta`.
+    5. a labelled value, if the key has few value labels: at most
+       :py:data:`MAX_FRAC_MISSING_LABELS` of its number of distinct unlabelled values.
+       Such labels declare missing values, see :py:class:`~data_pipeline.schemas.SavColumnMeta`.
 
-    Value labels take precedence: rules 2 to 4 skip labelled values, so the categories of
-    a categorical key such as RINPERSOONS are kept. Whether a key is categorical is decided by
-    :py:class:`~data_pipeline.column_classifier.ColumnClassifier` on the values that remain after rules 1 to 4.
+    Value labels take precedence: rules 2 to 4 skip labelled values. Hence, all labelled values
+    are kept if the key has more labels, since these describe categories, as for RINPERSOONS or
+    municipality codes. This does not depend on whether every category has a label: a single
+    value without a label must not turn all categories into missing values.
 
     Rule 1 covers the missing values that SPSS declares, since pyreadstat reads them as NULL.
     Rules 3 and 4 are heuristics for undeclared markers. The report lists the most frequent
     missing values of each column, so that wrongly removed values can be spotted.
 
     The rules are evaluated on the distinct values of each key column, with their number of
-    rows: one query profiles the column for rules 3 and 4, and one lists its missing values.
-    :py:class:`~data_pipeline.column_classifier.ColumnClassifier` then decides which labelled
-    keys are categorical, and one query counts the rows to drop. The returned relation compares
-    each key with its list of missing values, which is much faster than the rules, so that
-    later steps do not evaluate them.
+    rows: one query profiles the column for rules 3 to 5, and one lists its missing values.
+    Another query counts the rows to drop. The returned relation compares each key with its
+    list of missing values, which is much faster than the rules, so that later steps do not
+    evaluate them.
     """
 
     n_reported_values: int = 10
@@ -328,7 +340,6 @@ class MissingKeyDetector:
         """Return the relation without missing key values, and the report of what was removed."""
         keys = self.profile()
         self.find_missing(keys)
-        self.decide_labels(keys)
         report = self.report(keys)
 
         select = [
@@ -345,7 +356,7 @@ class MissingKeyDetector:
         return self.rel.aggregate(f"{column} AS value, count(*) AS n", column)
 
     def profile(self) -> dict[str, KeyColumnProfile]:
-        """Profile each key column for rules 3 and 4, in one query over its distinct values."""
+        """Profile each key column for rules 3 to 5, in one query over its distinct values."""
         col_types = dict(zip(self.rel.columns, self.rel.types, strict=True))
         keys = {meta.variable: KeyColumnProfile(meta, str(col_types[meta.variable])) for meta in self.col_meta}
 
@@ -357,34 +368,10 @@ class MissingKeyDetector:
         return keys
 
     def find_missing(self, keys: dict[str, KeyColumnProfile]) -> None:
-        """List the values of each key column that rules 1 to 4 mark as missing, and its labelled values."""
+        """List the missing values of each key column, in one query over its distinct values."""
         for key in keys.values():
-            rows = (
-                self.distinct_values(key.name)
-                .select(
-                    f"value, n, {key.is_labelled('value')} AS labelled, "
-                    f"value IS NULL OR {key.matches_rules('value')} AS missing"
-                )
-                .filter("labelled OR missing")
-                .fetchall()
-            )
-            key.missing_values = {value: n for value, n, _, missing in rows if missing}
-            key.labelled_values = {value: n for value, n, labelled, _ in rows if labelled}
-
-    def decide_labels(self, keys: dict[str, KeyColumnProfile]) -> None:
-        """Mark the labelled values of each key that is not categorical as missing (rule 5)."""
-        labelled = [key for key in keys.values() if key.meta.value_labels]
-        if len(labelled) == 0:
-            return
-
-        cleaned = self.rel.select(
-            ", ".join(f"CASE WHEN {key.is_missing} THEN NULL ELSE {key.name} END AS {key.name}" for key in labelled)
-        )
-        cols_to_type = ColumnClassifier(cleaned, [key.meta for key in labelled], numeric_pattern=INTEGER_PATTERN).run()
-        for key in labelled:
-            if cols_to_type[key.name] != ColumnType.CATEGORICAL:
-                key.labels_are_missing = True
-                key.missing_values = (key.missing_values or {}) | key.labelled_values
+            missing = self.distinct_values(key.name).filter(f"value IS NULL OR {key.matches_rules('value')}")
+            key.missing_values = dict(missing.fetchall())
 
     def report(self, keys: dict[str, KeyColumnProfile]) -> MissingKeyReport:
         """Report the missing values of each key column, and count the rows to drop."""

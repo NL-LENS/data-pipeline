@@ -155,7 +155,7 @@ class SilverMetaRecord(DuckDBRecord):
     event_note_types:
         Mapping of event attributes to event attribute types: indicates whether
         an attribute is categorical, continuous or string.
-        See :py:class:`data_pipeline.silver.ColumnClassifier`.
+        See :py:class:`data_pipeline.column_classifier.ColumnClassifier`.
     """
 
     silver_path: Path = field(metadata={"primary_key": True})

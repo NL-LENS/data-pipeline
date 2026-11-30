@@ -1,6 +1,3 @@
-from collections.abc import Callable
-from collections.abc import Generator
-from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -16,10 +13,6 @@ from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
-from data_pipeline.silver import INTEGER_PATTERN
-from data_pipeline.silver import ColumnClassifier
-from data_pipeline.silver import ColumnStats
-from data_pipeline.silver import ColumnType
 from data_pipeline.silver import SilverConfig
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
@@ -36,285 +29,6 @@ def get_struct_fields_and_types(
     return fields, types
 
 
-def make_column_meta(variable: str, value_labels: dict | None) -> SavColumnMeta:
-    """Create column metadata for classifier tests; only the variable and value labels matter."""
-    return SavColumnMeta(
-        variable=variable,
-        value_labels=value_labels,
-        # -- same for all
-        source_path=Path("some/path"),
-        source_filename=Path("file.sav"),
-        original_variable="some_var",
-        readstat_type="not_a_real_type",
-        description="",
-    )
-
-
-@pytest.fixture
-def db_con() -> Generator[duckdb.DuckDBPyConnection]:
-    """Open temporary duckdb connection for duration of the test."""
-    con = duckdb.connect()
-    yield con
-    con.close()
-
-
-@dataclass
-class ColumnConfig:
-    """Configuration for creating one column of test data.
-
-    Closely ties into conftest.TestData.
-
-    Arguments
-    ---------
-    attribute_type: The note attribute type to generate.
-    value_label_keys:
-        The value label keys to for the .sav metadata.
-        For continuous variables,
-        this is used to inject missing values in the .sav meaning.
-        For categorical variables, it is the modalities to draw from.
-    frac_to_corrupt:
-        For continuous variables: the fraction of rows to corrupt.
-        Ignored for categorical variables.
-    generation_func:
-        Function to generate the data.
-        Needs to be None for categorical variables as a default is used.
-        For continuous and string, needs to be a function using `TestData`. If not given,
-        rng.random is used for continuous, and `TestData.make_alphanumeric_identifiers`
-        for string.
-    expected_attr_type:
-        Expected note attribute type. Defaults to the `attribute_type`.
-    """
-
-    attribute_type: ColumnType
-    value_label_keys: list[str | float | int | None] | None
-    frac_to_corrupt: float | None = None
-    generation_func: Callable | None = None
-    expected_attr_type: ColumnType | None = None
-
-    def __post_init__(self):
-        if self.attribute_type == ColumnType.CATEGORICAL and self.generation_func is not None:
-            msg = "Custom generation functions are only supported for continuous columns."
-            raise NotImplementedError(msg)
-
-        if self.attribute_type == ColumnType.CONTINUOUS and self.generation_func is None:
-            self.generation_func = lambda td: td.rng.random(td.sample_size).astype(np.float64)
-
-        if self.attribute_type == ColumnType.STRING and self.generation_func is None:
-            self.generation_func = lambda td: td.make_alphanumeric_identifiers()
-
-        self.expected_attr_type = self.expected_attr_type or self.attribute_type
-
-
-class TestColumnClassifier(TestData):
-    """Test the column classification."""
-
-    def generate_input_data(
-        self, con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]
-    ) -> tuple[duckdb.DuckDBPyRelation, list[SavColumnMeta]]:
-        """Generate input data along metadata."""
-        data_dict = {}
-        metadata = []
-        for col, config in input_dict.items():
-            if config.attribute_type == ColumnType.CATEGORICAL:
-                if config.value_label_keys is None:
-                    msg = "For categorical columns, value_label_keys are necessary"
-                    raise RuntimeError(msg)
-                data_dict[col] = self.make_categorical(config.value_label_keys)
-
-            elif config.attribute_type in {ColumnType.CONTINUOUS, ColumnType.STRING}:
-                assert config.generation_func is not None
-                col_array = config.generation_func(self)
-                if config.value_label_keys:
-                    frac_to_corrupt = 0.05 if config.frac_to_corrupt is None else config.frac_to_corrupt
-                    col_array = self.corrupt(
-                        col_array, inject=config.value_label_keys, size=int(frac_to_corrupt * self.sample_size)
-                    )
-
-                data_dict[col] = col_array
-
-            current_labels = None
-            if config.value_label_keys:
-                current_labels = dict.fromkeys(config.value_label_keys, "")  # label value unused in this function
-
-            metadata.append(make_column_meta(col, current_labels))
-
-        rel = con.from_arrow(pl.DataFrame(data_dict).to_arrow())
-
-        return rel, metadata
-
-    @pytest.mark.parametrize(
-        ("input_dict"),
-        [
-            {
-                "col_a": ColumnConfig(ColumnType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_b": ColumnConfig(ColumnType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CONTINUOUS, None),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CONTINUOUS, [99999.0, 99998.0]),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(ColumnType.CATEGORICAL, list(range(100))),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(ColumnType.CATEGORICAL, list(range(1_000))),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(ColumnType.CATEGORICAL, list(range(10_000))),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CONTINUOUS, list(range(10_000)), 0.5),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.CONTINUOUS, [None], 1),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(
-                    ColumnType.CONTINUOUS,
-                    [777, 888, 999],
-                    frac_to_corrupt=0,
-                    generation_func=lambda td: td.rng.binomial(n=1, p=0.5, size=td.sample_size),
-                    expected_attr_type=ColumnType.CATEGORICAL,
-                ),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.STRING, None),
-            },
-            {
-                "col_a": ColumnConfig(ColumnType.CONTINUOUS, None),
-                "col_b": ColumnConfig(ColumnType.STRING, ["-1"]),
-            },
-            {
-                "col_a": ColumnConfig(
-                    ColumnType.CONTINUOUS,
-                    None,
-                    generation_func=lambda td: td.make_identifiers(),
-                ),
-                "col_b": ColumnConfig(
-                    ColumnType.CONTINUOUS,
-                    None,
-                    generation_func=lambda td: np.where(
-                        td.rng.random(td.sample_size) < 0.05,  # noqa: PLR2004
-                        "",
-                        td.rng.random(td.sample_size).astype(str),
-                    ),
-                ),
-            },
-        ],
-        ids=[
-            "categorical_only",
-            "continuous_only",
-            "continuous_only_with_value_labels",
-            "100_categories",
-            "1k_categories",
-            "10k_categories",
-            "continuous_with_many_value_labels",
-            "continuous_all_missing",
-            "continuous_col_with_few_modalities",
-            "string_ids",
-            "string_with_value_labels",
-            "numeric_strings_with_blanks",
-        ],
-    )
-    def test_classify_columns(self, db_con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]):
-        """Test the ColumnClassifier with the default numeric pattern."""
-        rel, col_meta = self.generate_input_data(db_con, input_dict)
-        classifier = ColumnClassifier(rel, col_meta)
-        result = classifier.run()
-        for col, config in input_dict.items():
-            expected_type = config.expected_attr_type
-            assert result[col] == expected_type, f"event attribute {col} incorrectly classified"
-
-    def test_classify_with_integer_pattern(self, db_con: DuckDBPyConnection):
-        """Test that only integer strings are numeric when using the integer pattern, as for keys."""
-        input_dict = {
-            "int_strings": ColumnConfig(ColumnType.CONTINUOUS, None, generation_func=lambda td: td.make_identifiers()),
-            "decimal_strings": ColumnConfig(
-                ColumnType.CONTINUOUS,
-                None,
-                generation_func=lambda td: td.rng.random(td.sample_size).astype(str),
-                expected_attr_type=ColumnType.STRING,
-            ),
-            "alphanumeric_strings": ColumnConfig(ColumnType.STRING, None),
-            "categorical_strings": ColumnConfig(ColumnType.CATEGORICAL, ["R", "not_R"]),
-        }
-        rel, col_meta = self.generate_input_data(db_con, input_dict)
-        result = ColumnClassifier(rel, col_meta, numeric_pattern=INTEGER_PATTERN).run()
-        for col, config in input_dict.items():
-            assert result[col] == config.expected_attr_type, f"column {col} incorrectly classified"
-
-    def test_classify_all_nan_or_null(self, db_con: DuckDBPyConnection):
-        """Test that a numeric column with value labels and only NaN and NULL values is continuous."""
-        rel = db_con.sql("SELECT CASE WHEN i % 2 = 0 THEN 'nan'::DOUBLE END AS x FROM range(1000) t(i)")
-        result = ColumnClassifier(rel, [make_column_meta("x", {99: "missing"})]).run()
-        assert result == {"x": ColumnType.CONTINUOUS}
-
-    def test_classify_empty_relation(self, db_con: DuckDBPyConnection):
-        """Test that classifying a relation without rows does not fail."""
-        rel = db_con.sql("SELECT 1.0::DOUBLE AS x, 'a'::VARCHAR AS y WHERE false")
-        col_meta = [make_column_meta("x", {99: "missing"}), make_column_meta("y", None)]
-        result = ColumnClassifier(rel, col_meta).run()
-        assert result == {"x": ColumnType.CONTINUOUS, "y": ColumnType.CONTINUOUS}
-
-    @pytest.mark.parametrize(
-        ("stats", "expected_type"),
-        [
-            (ColumnStats(n_labels=None), ColumnType.CONTINUOUS),
-            (ColumnStats(n_labels=None, has_non_numeric=True), ColumnType.STRING),
-            (ColumnStats(n_labels=3, approx_distinct=3, exact_distinct=3), ColumnType.CATEGORICAL),
-            (ColumnStats(n_labels=3, approx_distinct=4, exact_distinct=4), ColumnType.CONTINUOUS),
-            (ColumnStats(n_labels=3, approx_distinct=4, exact_distinct=4, has_non_numeric=True), ColumnType.STRING),
-            (ColumnStats(n_labels=3, approx_distinct=50), ColumnType.CONTINUOUS),
-            (
-                ColumnStats(n_labels=3, approx_distinct=2, exact_distinct=2, has_non_numeric=True),
-                ColumnType.CATEGORICAL,
-            ),
-        ],
-        ids=[
-            "no_labels",
-            "no_labels_non_numeric",
-            "within_labels",
-            "more_values_than_labels",
-            "more_values_than_labels_non_numeric",
-            "no_exact_count",
-            "categorical_non_numeric",
-        ],
-    )
-    def test_column_stats_classify(self, stats: ColumnStats, expected_type: ColumnType):
-        """Test the classification rule on precomputed statistics."""
-        assert stats.classify() == expected_type
-
-    @pytest.mark.parametrize(
-        ("stats", "expected"),
-        [
-            (ColumnStats(n_labels=None, approx_distinct=1), False),
-            (ColumnStats(n_labels=10, approx_distinct=10), True),
-            # error margin: 10 * (1 + N_SIGMA * APPROX_SD) = 17.8
-            (ColumnStats(n_labels=10, approx_distinct=17), True),
-            (ColumnStats(n_labels=10, approx_distinct=18), False),
-            (ColumnStats(n_labels=10, approx_distinct=1, all_missing=True), False),
-        ],
-        ids=["no_labels", "equal_to_labels", "within_margin", "beyond_margin", "all_missing"],
-    )
-    def test_column_stats_needs_exact_count(self, stats: ColumnStats, expected: bool):
-        """Test which columns need an exact distinct count."""
-        assert stats.needs_exact_count == expected
-
-
 config_with_existing_time_col = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -323,6 +37,8 @@ config_with_existing_time_col = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     event_time_col="TIME1",
 )
+
+
 config_without_existing_time_col = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -330,6 +46,8 @@ config_without_existing_time_col = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     apply_event_time="01-01",
 )
+
+
 config_with_composite_primary_key = SilverConfig(
     primary_key={"person": ["RINPERSOON", "RINPERSOONS"]},
     event_name="income",
@@ -337,6 +55,8 @@ config_with_composite_primary_key = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     event_time_col="TIME1",
 )
+
+
 # the following writes IRRELEVANT_ID and TIME2 to NOTE; just for testing
 # TODO: this test should be refactored eventually
 config_without_dropping_cols = SilverConfig(
@@ -345,6 +65,8 @@ config_without_dropping_cols = SilverConfig(
     time_cols=["TIME1"],
     event_time_col="TIME1",
 )
+
+
 config_with_string_primary_key = SilverConfig(
     primary_key={"person": "ALNUM_ID"},
     event_name="income",
@@ -352,6 +74,8 @@ config_with_string_primary_key = SilverConfig(
     drop_cols=["IRRELEVANT_ID", "RINPERSOON"],
     apply_event_time="01-01",
 )
+
+
 config_with_string_secondary_key = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -385,6 +109,8 @@ class TestSilver(TestData):
     """Class for testing bronze->silver conversion."""
 
     bronze_ref_year: int = 2024
+    rinpersoon_markers: tuple[str, ...] = ("", "   ", "-", "ONBEKEND", "999999999")
+    alnum_id_markers: tuple[str, ...] = ("", "-", "99999999")
 
     @pytest.fixture
     def input_paths(self, tmp_path: Path) -> dict[str, Path]:
@@ -434,6 +160,20 @@ class TestSilver(TestData):
             inject=[99998.0, 99997.0],
             probs=[1 / 3, 2 / 3],
             size=int(0.03 * self.sample_size),
+        )
+
+        # missing-key markers: rows are dropped only where the column is the primary key
+        data_dict["RINPERSOON"] = self.corrupt(
+            x=data_dict["RINPERSOON"],
+            inject=self.rinpersoon_markers,
+            size=int(0.02 * self.sample_size),
+            valid="RINPERSOON" not in config.bronze_primary_key_columns,
+        )
+        data_dict["ALNUM_ID"] = self.corrupt(
+            x=data_dict["ALNUM_ID"],
+            inject=self.alnum_id_markers,
+            size=int(0.02 * self.sample_size),
+            valid="ALNUM_ID" not in config.bronze_primary_key_columns,
         )
 
         rinpersoons_valid = "RINPERSOONS" in config.bronze_primary_key_columns
@@ -671,7 +411,9 @@ class TestSilver(TestData):
         )
 
         silver_df = (
-            pl.read_parquet(input_paths["bronze_file"]).filter(self.validity_mask == 1).cast({"RINPERSOON": pl.Int64})
+            pl.read_parquet(input_paths["bronze_file"])
+            .filter(self.validity_mask == 1)
+            .with_columns(pl.col("RINPERSOON").cast(pl.Int64, strict=False))
         )
 
         if config.event_time_col:
@@ -702,6 +444,11 @@ class TestSilver(TestData):
             fields, types = get_struct_fields_and_types(rel, silver_schema.RELATION_COLUMN)
             assert fields == [silver_schema.ENTITY_COLUMNS["school"]], "Wrong relation fields"
             assert types == ["VARCHAR"], "String secondary key should be VARCHAR"
+
+            # missing secondary keys become NULL, and their rows are kept
+            n_null = rel.filter(f"{silver_schema.RELATION_COLUMN}.SCHOOL_ID IS NULL").shape[0]
+            n_markers = silver_df.filter(pl.col("ALNUM_ID").is_in(self.alnum_id_markers)).height
+            assert n_null == n_markers > 0, "Missing secondary keys should be NULL"
 
         assert silver_df.shape[0] == rel.shape[0], "Wrong number of rows"
 

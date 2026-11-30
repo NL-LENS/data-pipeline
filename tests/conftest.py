@@ -1,7 +1,32 @@
+from collections.abc import Generator
 from pathlib import Path
+import duckdb
 import numpy as np
 import numpy.typing as npt
 import pytest
+from data_pipeline.schemas import SavColumnMeta
+
+
+def make_column_meta(variable: str, value_labels: dict | None) -> SavColumnMeta:
+    """Create column metadata for classifier tests; only the variable and value labels matter."""
+    return SavColumnMeta(
+        variable=variable,
+        value_labels=value_labels,
+        # -- same for all
+        source_path=Path("some/path"),
+        source_filename=Path("file.sav"),
+        original_variable="some_var",
+        readstat_type="not_a_real_type",
+        description="",
+    )
+
+
+@pytest.fixture
+def db_con() -> Generator[duckdb.DuckDBPyConnection]:
+    """Open temporary duckdb connection for duration of the test."""
+    con = duckdb.connect()
+    yield con
+    con.close()
 
 
 class TestData:

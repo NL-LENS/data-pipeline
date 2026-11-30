@@ -71,7 +71,7 @@ See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
 class ColumnType(StrEnum):
     """Encodes types of columns: note attributes as well as primary and secondary keys.
 
-    - continuous: numeric column. Keys are cast to BIGINT, note attributes to FLOAT.
+    - continuous: numeric column. Keys are cast to BIGINT, note attributes to DOUBLE.
     - categorical: column whose values match the declared categories. Keys are cast to ENUM.
     - string: VARCHAR column with non-numeric values, for instance alphanumeric
       identifiers. Kept as VARCHAR.

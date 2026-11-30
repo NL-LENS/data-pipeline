@@ -14,9 +14,11 @@ from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import cleanse_continuous
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
 from .conftest import TestData
+from .conftest import make_column_meta
 
 
 def get_struct_fields_and_types(
@@ -501,6 +503,31 @@ class TestSilver(TestData):
                 rel.select(f"CASE WHEN NOTE.{col} IS NULL THEN 1 ELSE 0 END AS X").aggregate("mean(X)").fetchall()[0][0]
             )
             assert comparison_func(avg_null), f"Missing values incorrectly coded for {col}"
+            assert note_types[col] == "DOUBLE", f"Continuous attribute {col} should be DOUBLE"
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value_labels", "expected"),
+    [
+        (pl.String, None, [20150131.0, 100000001.0, 100000002.0, 100000003.0]),
+        (pl.Float64, {"100000002": "missing"}, [20150131.0, 100000001.0, None, 100000003.0]),
+    ],
+    ids=["numeric_string", "numeric_with_value_labels"],
+)
+def test_cleanse_continuous_keeps_large_integers(
+    db_con: DuckDBPyConnection,
+    dtype: type[pl.DataType],
+    value_labels: dict[str, str] | None,
+    expected: list[float | None],
+):
+    """Integers above 2**24, which 32-bit floats round, keep their exact value."""
+    values = pl.Series("ATTR", [20150131, 100000001, 100000002, 100000003]).cast(dtype)
+    rel = db_con.from_arrow(values.to_frame().to_arrow())
+
+    result = cleanse_continuous(rel, [make_column_meta("ATTR", value_labels)])
+
+    assert result.types == ["DOUBLE"], "Continuous attribute should be DOUBLE"
+    assert [row[0] for row in result.fetchall()] == expected, "Values changed"
 
 
 class TestMakeEventTable(TestData):

@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Continuous NOTE attributes are cast to `DOUBLE` instead of `FLOAT`, which changed integers
   above 2^24 (16,777,216), such as the date `20150131` to `20150132`, and merged distinct
   identifiers. Existing silver files with such values need to be rebuilt from bronze.
+- Date, time and timestamp columns in NOTE keep their values and DuckDB type. Before, all their
+  values became NULL, or `convert_to_silver` failed if the column had few value labels. They have
+  the new type `ColumnType.TEMPORAL`, recorded as `"temporal"` in `event_note_types`, also if they
+  have many value labels (before: `"categorical"`). Values with a value label, such as 9999-12-31,
+  are kept, and the labels are reported in the log. Existing silver files with such columns need
+  to be rebuilt from bronze.
+- Using a date, time or timestamp column as a key raises an error that names the column.
 
 
 ## [0.0.1] - 2026-11-11

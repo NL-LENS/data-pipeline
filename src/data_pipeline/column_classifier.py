@@ -1,4 +1,4 @@
-"""Classify columns as continuous, categorical or string.
+"""Classify columns as continuous, categorical, string or temporal.
 
 For approx_count_distinct, see
 - DuckDB implements https://arxiv.org/pdf/1702.01284, see
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from _duckdb import DuckDBPyRelation
 from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
+from data_pipeline.duckdb_base import DUCKDB_TEMPORAL_TYPES
 from data_pipeline.schemas import SavColumnMeta
 
 N_SIGMA = 6
@@ -75,11 +76,14 @@ class ColumnType(StrEnum):
     - categorical: column whose values match the declared categories. Keys are cast to ENUM.
     - string: VARCHAR column with non-numeric values, for instance alphanumeric
       identifiers. Kept as VARCHAR.
+    - temporal: date, time or timestamp column. Note attributes keep their DuckDB type;
+      not supported for keys.
     """
 
     CONTINUOUS = "continuous"
     CATEGORICAL = "categorical"
     STRING = "string"
+    TEMPORAL = "temporal"
 
 
 # AI-generated (Claude Opus 5.5)
@@ -103,6 +107,9 @@ class ColumnStats:
     exact_distinct
         Exact count of distinct values. Only computed if
         :py:attr:`~data_pipeline.column_classifier.ColumnStats.needs_exact_count` is True.
+    is_temporal
+        True if the column has a date, time or timestamp type. No other statistics are
+        computed for such columns.
     """
 
     n_labels: int | None
@@ -110,21 +117,24 @@ class ColumnStats:
     all_missing: bool = False
     has_non_numeric: bool = False
     exact_distinct: int | None = None
+    is_temporal: bool = False
 
     @property
     def needs_exact_count(self) -> bool:
         """True if only the exact distinct count can decide whether the column is categorical.
 
-        This is the case for columns with value labels that are not all missing,
-        and whose approximate distinct count is within the error margin of the
-        number of value labels.
+        This is the case for non-temporal columns with value labels that are not
+        all missing, and whose approximate distinct count is within the error margin
+        of the number of value labels.
         """
-        if self.n_labels is None or self.all_missing:
+        if self.is_temporal or self.n_labels is None or self.all_missing:
             return False
         return self.approx_distinct <= self.n_labels * (1 + N_SIGMA * APPROX_SD)
 
     def classify(self) -> ColumnType:
         """Return the type of the column."""
+        if self.is_temporal:
+            return ColumnType.TEMPORAL
         if self.n_labels is not None and self.exact_distinct is not None and self.exact_distinct <= self.n_labels:
             return ColumnType.CATEGORICAL
         if self.has_non_numeric:
@@ -151,7 +161,11 @@ class ColumnClassifier:
 
     Notes
     -----
-    A column is classified as categorical if all of the following hold:
+    A column with a date, time or timestamp type in DuckDB is classified as temporal,
+    regardless of its values and value labels. Hence, its type does not depend on
+    which labels a file happens to declare.
+
+    Any other column is classified as categorical if all of the following hold:
         - it has value labels in the .sav metadata.
         - its approximate count of distinct values is at most the number of value
         labels plus :py:data:`~data_pipeline.column_classifier.N_SIGMA` standard deviations.
@@ -161,7 +175,7 @@ class ColumnClassifier:
         hold variables that were not measured but retroactively added to the design schema.
         - its exact count of distinct values is at most the number of value labels.
 
-    Any other column is classified as string if it is of VARCHAR type and at least
+    Of the remaining columns, a column is classified as string if it is of VARCHAR type and at least
     one value that is neither NULL nor blank does not match `numeric_pattern`, for
     instance alphanumeric identifiers such as "AB12345". Otherwise, it is
     classified as continuous.
@@ -193,13 +207,18 @@ class ColumnClassifier:
         """Compute the statistics of all columns, except the exact distinct counts, in one query."""
         col_types = dict(zip(self.rel.columns, self.rel.types, strict=True))
         stats = {
-            meta.variable: ColumnStats(n_labels=None if meta.value_labels is None else len(meta.value_labels))
+            meta.variable: ColumnStats(
+                n_labels=None if meta.value_labels is None else len(meta.value_labels),
+                is_temporal=col_types[meta.variable] in DUCKDB_TEMPORAL_TYPES,
+            )
             for meta in self.col_meta
         }
 
         queries: list[str] = []
         targets: list[tuple[str, str]] = []  # (column, ColumnStats field) filled by each query
         for col, col_stats in stats.items():
+            if col_stats.is_temporal:
+                continue
             if col_stats.n_labels is not None:
                 queries.append(f"approx_count_distinct({col})")
                 targets.append((col, "approx_distinct"))

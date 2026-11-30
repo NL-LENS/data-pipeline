@@ -388,6 +388,11 @@ def cast_identifier_columns(rel: DuckDBPyRelation, key_cols_meta: list[SavColumn
         Relation with the key columns.
     key_cols_meta
         Metadata of the primary and secondary key columns.
+
+    Raises
+    ------
+    RuntimeError
+        If a key column is a date, time or timestamp.
     """
     cols_to_type = ColumnClassifier(rel, key_cols_meta, numeric_pattern=INTEGER_PATTERN).run()
 
@@ -401,6 +406,9 @@ def cast_identifier_columns(rel: DuckDBPyRelation, key_cols_meta: list[SavColumn
             cast_query += [f"CAST({column} as ENUM({','.join(value_labels_str)})) AS {column}"]  # type: ignore[arg-type]
         elif type_ == ColumnType.STRING:
             cast_query += [f"CAST({column} AS VARCHAR) AS {column}"]
+        elif type_ == ColumnType.TEMPORAL:
+            msg = f"Column {column} is a date, time or timestamp, and cannot be used as a key. Check the config."
+            raise RuntimeError(msg)
     full_query = f"* EXCLUDE({','.join(cols_to_type.keys())}), {','.join(cast_query)}"
     return rel.select(full_query)
 
@@ -437,7 +445,8 @@ def convert_to_silver(
        * - ``NOTE``
          - ``STRUCT``
          - Event attributes; field names and types are inherited from the
-           bronze columns (continuous fields are ``DOUBLE``, string fields are ``VARCHAR``).
+           bronze columns (continuous fields are ``DOUBLE``, string fields are ``VARCHAR``,
+           temporal fields are for instance ``DATE`` or ``TIMESTAMP``).
 
     For example, a row may look like
     ``{PERSON_ID: 12345, DATE: 2025-06-04, RELATIONS: {DWELLING_ID: 3}, NOTE: {attr1: 10, attr2: "Amsterdam"}}``.
@@ -454,12 +463,15 @@ def convert_to_silver(
         in the log. See :py:class:`~data_pipeline.missing_keys.MissingKeyDetector`.
         3. Drops columns per the configuration
         4. All columns that are not dropped, used for timestamps, or primary/secondar
-        keys, become NOTE attributes. The type of the attribute -- continuous, categorical
+        keys, become NOTE attributes. Date, time and timestamp columns are temporal
+        attributes. For other columns, the type of the attribute -- continuous, categorical
         or string -- is inferred from the column's distribution and cardinality, compared to
         the one declared in the metadata, and from whether string values are numeric.
         See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
         5. In continuous NOTE attributes, declared missing values are converted to NULL.
-        String NOTE attributes are kept as is.
+        String and temporal NOTE attributes are kept as is. This includes temporal values
+        with a value label, such as 9999-12-31, since the label may not declare a missing
+        value but, for instance, an ongoing spell. Such labels are reported in the log.
 
     The output table is ordered by:
         - primary key declared in the config
@@ -488,7 +500,8 @@ def convert_to_silver(
     ------
     RuntimeError
         If too many rows have a missing primary key, see :py:func:`drop_missing_keys`,
-        or if too many event times cannot be converted to dates.
+        if a key column is a date, time or timestamp, or if too many event times cannot
+        be converted to dates.
 
     Notes
     -----
@@ -538,6 +551,15 @@ def convert_to_silver(
     full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
     classifier = ColumnClassifier(full_table_rel, attribute_columns_meta)
     cols_to_attr_type = classifier.run()
+
+    for col_meta in attribute_columns_meta:
+        if cols_to_attr_type[col_meta.variable] == ColumnType.TEMPORAL and col_meta.value_labels:
+            # the keys of the labels are the numbers stored by SPSS, not dates or times
+            logger.warning(
+                "%s is a date, time or timestamp; its labelled values are kept. Value labels, as stored by SPSS: %s",
+                col_meta.variable,
+                col_meta.value_labels,
+            )
 
     continuous_col_meta = [m for m in attribute_columns_meta if cols_to_attr_type[m.variable] == ColumnType.CONTINUOUS]
     rel = cleanse_continuous(rel, continuous_col_meta)

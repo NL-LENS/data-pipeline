@@ -7,6 +7,7 @@ import pytest
 from data_pipeline.schemas import SavColumnMeta
 
 
+# AI-edited (Claude Opus 5.5): extracted from TestClassifyAttributes.generate_input_data
 def make_column_meta(variable: str, value_labels: dict | None) -> SavColumnMeta:
     """Create column metadata for classifier tests; only the variable and value labels matter."""
     return SavColumnMeta(
@@ -47,6 +48,7 @@ class TestData:
         ids = [f"{x:09d}" for x in ids]
         return np.array(ids)
 
+    # AI-generated (Claude Opus 5.5)
     def make_alphanumeric_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
         """Create an array of alphanumeric identifiers, such as "AB012345".
 

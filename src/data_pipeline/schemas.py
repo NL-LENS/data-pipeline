@@ -122,6 +122,7 @@ class SavColumnMeta(DuckDBRecord):
     value_labels: dict | None = None  # TODO: may consider alternative to dict/json at some point
 
 
+# AI-edited (Claude Opus 5.5): event_note_types in the docstring
 @dataclass
 class SilverMetaRecord(DuckDBRecord):
     """Container for metadata of a single silver file.

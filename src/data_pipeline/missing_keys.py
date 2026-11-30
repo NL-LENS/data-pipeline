@@ -1,3 +1,4 @@
+# AI-generated (Claude Opus 5.5): this whole module
 """Detect missing values in primary and secondary key columns."""
 
 import math

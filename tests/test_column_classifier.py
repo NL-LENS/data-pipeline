@@ -14,6 +14,7 @@ from .conftest import TestData
 from .conftest import make_column_meta
 
 
+# AI-edited (Claude Opus 5.5): renamed types, and support for string columns
 @dataclass
 class ColumnConfig:
     """Configuration for creating one column of test data.
@@ -64,6 +65,7 @@ class ColumnConfig:
 class TestColumnClassifier(TestData):
     """Test the column classification."""
 
+    # AI-edited (Claude Opus 5.5): renamed types, support for string columns, and use of make_column_meta
     def generate_input_data(
         self, con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]
     ) -> tuple[duckdb.DuckDBPyRelation, list[SavColumnMeta]]:
@@ -98,6 +100,7 @@ class TestColumnClassifier(TestData):
 
         return rel, metadata
 
+    # AI-edited (Claude Opus 5.5): renamed types and classifier, and the cases from string_ids onwards
     @pytest.mark.parametrize(
         ("input_dict"),
         [
@@ -195,6 +198,7 @@ class TestColumnClassifier(TestData):
             expected_type = config.expected_attr_type
             assert result[col] == expected_type, f"event attribute {col} incorrectly classified"
 
+    # AI-generated (Claude Opus 5.5)
     def test_classify_with_integer_pattern(self, db_con: DuckDBPyConnection):
         """Test that only integer strings are numeric when using the integer pattern, as for keys."""
         input_dict = {
@@ -213,12 +217,14 @@ class TestColumnClassifier(TestData):
         for col, config in input_dict.items():
             assert result[col] == config.expected_attr_type, f"column {col} incorrectly classified"
 
+    # AI-generated (Claude Opus 5.5)
     def test_classify_all_nan_or_null(self, db_con: DuckDBPyConnection):
         """Test that a numeric column with value labels and only NaN and NULL values is continuous."""
         rel = db_con.sql("SELECT CASE WHEN i % 2 = 0 THEN 'nan'::DOUBLE END AS x FROM range(1000) t(i)")
         result = ColumnClassifier(rel, [make_column_meta("x", {99: "missing"})]).run()
         assert result == {"x": ColumnType.CONTINUOUS}
 
+    # AI-generated (Claude Opus 5.5)
     def test_classify_empty_relation(self, db_con: DuckDBPyConnection):
         """Test that classifying a relation without rows does not fail."""
         rel = db_con.sql("SELECT 1.0::DOUBLE AS x, 'a'::VARCHAR AS y WHERE false")
@@ -226,6 +232,7 @@ class TestColumnClassifier(TestData):
         result = ColumnClassifier(rel, col_meta).run()
         assert result == {"x": ColumnType.CONTINUOUS, "y": ColumnType.CONTINUOUS}
 
+    # AI-generated (Claude Opus 5.5)
     @pytest.mark.parametrize(
         ("stats", "expected_type"),
         [
@@ -254,6 +261,7 @@ class TestColumnClassifier(TestData):
         """Test the classification rule on precomputed statistics."""
         assert stats.classify() == expected_type
 
+    # AI-generated (Claude Opus 5.5)
     @pytest.mark.parametrize(
         ("stats", "expected"),
         [

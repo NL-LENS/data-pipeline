@@ -1,3 +1,4 @@
+# AI-generated (Claude Opus 5.5): this whole module
 import logging
 import math
 import duckdb

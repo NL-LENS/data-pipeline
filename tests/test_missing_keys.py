@@ -22,6 +22,9 @@ ALNUM_IDS = [f"AB{i:06d}" for i in range(1, 21)]
 NUMERIC_IDS = [float(i) for i in range(1, 21)]
 
 
+CODES = [f"{i:04d}" for i in range(1, 21)]
+
+
 MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01")
 
 
@@ -46,6 +49,7 @@ class TestMissingKeyDetector:
             ([*NUMERIC_IDS, 999999999.0], None, [("999999999.0", 1)], "BIGINT"),
             ([*NUMERIC_IDS, 999999999.0], {"999999999": "onbekend"}, [("999999999.0", 1)], "BIGINT"),
             ([*NUMERIC_IDS, -1.0], {-1: "onbekend"}, [("-1.0", 1)], "BIGINT"),
+            ([*DIGIT_IDS, "000000000"], {"000000000": "onbekend"}, [("'000000000'", 1)], "BIGINT"),
             ([*DIGIT_IDS, "", "   "], None, [("'   '", 1), ("''", 1)], "BIGINT"),
             ([*DIGIT_IDS, "-", "ONBEKEND", "-"], None, [("'-'", 2), ("'ONBEKEND'", 1)], "BIGINT"),
             ([*ALNUM_IDS, None, "", "-"], None, [("''", 1), ("'-'", 1), ("NULL", 1)], "VARCHAR"),
@@ -57,6 +61,7 @@ class TestMissingKeyDetector:
             "numeric_placeholder",
             "numeric_labelled_placeholder",
             "numeric_labelled_code",
+            "digit_strings_labelled_code",
             "digit_strings_blank",
             "digit_strings_markers",
             "alphanumeric_null_blank_dash",
@@ -95,6 +100,12 @@ class TestMissingKeyDetector:
             ([*DIGIT_IDS, "AA", "BB", "CC", "DD", "EE"], None, "VARCHAR"),
             (["R", "B", "R"], {"R": "person", "B": "company"}, "ENUM('B', 'R')"),
             (["1", "2", "-", "1"], {"1": "a", "2": "b", "-": "unknown"}, "ENUM('-', '1', '2')"),
+            # labels are categories, even if some values have no label
+            ([*CODES, "0021"], dict.fromkeys(CODES, "name"), "BIGINT"),
+            ([*NUMERIC_IDS, 21.0], dict.fromkeys(range(1, 21), "name"), "BIGINT"),
+            (["R", "R", "R", "X"], {"R": "person"}, "VARCHAR"),
+            # 10 labels for 20 unlabelled values, although only 2 of the labelled values occur
+            ([*DIGIT_IDS, "000000101", "000000102"], {f"{i:09d}": "name" for i in range(101, 111)}, "BIGINT"),
         ],
         ids=[
             "nines_shorter_than_ids",
@@ -103,6 +114,10 @@ class TestMissingKeyDetector:
             "many_codes_without_digits",
             "categorical",
             "labelled_category_without_letters",
+            "labelled_codes_and_undeclared_code",
+            "numeric_labelled_codes_and_undeclared_code",
+            "category_and_undeclared_code",
+            "mostly_absent_labels",
         ],
     )
     def test_keep_valid_keys(
@@ -140,6 +155,18 @@ class TestMissingKeyDetector:
         assert report.n_rows_dropped == 2  # noqa: PLR2004
         assert report.n_missing == {"K1": 1, "K2": 1, "SEC": 1}
 
+    def test_secondary_key_with_undeclared_code(self, db_con: DuckDBPyConnection):
+        """Test that one code without a value label does not set the labelled codes of a secondary key to NULL."""
+        codes = [*CODES[:-1], "0021"]
+        rel = make_key_relation(db_con, {"KEY": DIGIT_IDS, "SEC": codes})
+        # fewer labels than distinct codes, so that the key is not categorical
+        col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", dict.fromkeys(CODES[:-1], "name"))]
+
+        result, report = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
+
+        assert not report.has_missing, f"No value should be missing: {report.top_missing_values}"
+        assert result.order("KEY").select("SEC").fetchall() == [(code,) for code in codes]
+
     def test_enum_key_without_null_member(self, db_con: DuckDBPyConnection):
         """Test that a categorical secondary key with missing values does not get a 'None' member."""
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS, "SEC": [*(["R", "B"] * 9), "R", ""]})
@@ -165,16 +192,27 @@ class TestMissingKeyDetector:
         )
 
     @pytest.mark.parametrize(
-        ("n_with_digit", "n_without_digit", "expected"),
-        [(9, 1, True), (8, 2, False), (5, 0, True), (0, 0, False)],
+        ("n_with_digit", "n_unlabelled", "expected"),
+        [(9, 10, True), (8, 10, False), (5, 5, True), (0, 0, False)],
         ids=["at_threshold", "below_threshold", "all_with_digit", "empty"],
     )
-    def test_is_numbered(self, n_with_digit: int, n_without_digit: int, expected: bool):
+    def test_is_numbered(self, n_with_digit: int, n_unlabelled: int, expected: bool):
         """Test when a VARCHAR key counts as numbered, at MIN_FRAC_DIGIT_KEY_VALUES = 0.9."""
         profile = KeyColumnProfile(
-            make_column_meta("KEY", None), "VARCHAR", n_with_digit=n_with_digit, n_without_digit=n_without_digit
+            make_column_meta("KEY", None), "VARCHAR", n_with_digit=n_with_digit, n_unlabelled=n_unlabelled
         )
         assert profile.is_numbered == expected
+
+    @pytest.mark.parametrize(
+        ("n_labels", "n_unlabelled", "expected"),
+        [(1, 10, True), (1, 9, False), (2, 20, True), (20, 1, False), (1, 0, False), (0, 10, False)],
+        ids=["at_threshold", "above_threshold", "two_labels", "mostly_labelled", "all_labelled", "no_labels"],
+    )
+    def test_labels_are_missing(self, n_labels: int, n_unlabelled: int, expected: bool):
+        """Test when value labels declare missing values, at MAX_FRAC_MISSING_LABELS = 0.1."""
+        value_labels = dict.fromkeys(range(n_labels), "label")
+        profile = KeyColumnProfile(make_column_meta("KEY", value_labels), "VARCHAR", n_unlabelled=n_unlabelled)
+        assert profile.labels_are_missing == expected
 
     def test_drop_missing_keys_logs_report(self, db_con: DuckDBPyConnection, caplog: pytest.LogCaptureFixture):
         """Test that dropped rows are reported in the log."""

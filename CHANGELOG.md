@@ -21,9 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rows with a missing primary key are dropped in silver, and missing secondary keys are set
   to NULL. `MissingKeyDetector` finds NULL and NaN, blank or punctuation-only strings,
   words without digits in numbered keys (such as `"ONBEKEND"`), all-nines placeholder codes
-  (such as `999999999`), and values that the value labels declare missing. The dropped values
-  are reported in the log, and `convert_to_silver` raises an error if more than 20% of the rows
-  would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`).
+  (such as `999999999`), and labelled values if the key has few value labels: at most one for
+  every 10 distinct unlabelled values (`MAX_FRAC_MISSING_LABELS`). With more labels, as for
+  municipality codes, the labels are categories and their values are kept. The most frequent
+  missing values are reported in the log, and `convert_to_silver` raises an error if more than
+  20% of the rows would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`).
 
 ### Removed
 

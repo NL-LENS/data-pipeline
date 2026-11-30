@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ColumnClassifier` no longer fails with a `TypeError` on a relation without rows.
 - Integer keys with blank strings no longer fail to cast to `BIGINT`: the blanks are missing values.
 - Categorical keys with NULL values no longer get a `'None'` member in their `ENUM`.
+- Continuous NOTE attributes are cast to `DOUBLE` instead of `FLOAT`, which changed integers
+  above 2^24 (16,777,216), such as the date `20150131` to `20150132`, and merged distinct
+  identifiers. Existing silver files with such values need to be rebuilt from bronze.
 
 
 ## [0.0.1] - 2026-11-11

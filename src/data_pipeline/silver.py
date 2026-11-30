@@ -265,10 +265,13 @@ def make_event_table(rel: DuckDBPyRelation, config: SilverConfig, attribute_cols
 
 
 def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Cast to FLOAT and replace NULLs as per metadata if required.
+    """Cast to DOUBLE and replace NULLs as per metadata if required.
 
     Assumes that the column values as well as the declared value labels
     in the metadata are castable to float.
+
+    DOUBLE represents all integers up to 2**53 exactly. FLOAT only does so up to
+    2**24, and would for instance change the date 20150131 to 20150132.
 
     Parameters
     ----------
@@ -289,8 +292,8 @@ def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]
         if col_meta.value_labels is None:
             logger.debug("No value labels declared for %s", attr_name)
             if rel.select(attr_name).types[0] not in DUCKDB_NUMERIC_TYPES:
-                logger.debug("Casting %s to FLOAT", attr_name)
-                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS FLOAT) AS {attr_name}")
+                logger.debug("Casting %s to DOUBLE", attr_name)
+                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS DOUBLE) AS {attr_name}")
             continue
 
         missing_values = [float(x) for x in col_meta.value_labels]
@@ -300,8 +303,8 @@ def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]
         rel = rel.select(f"""
            * EXCLUDE {attr_name},
             CASE WHEN
-               {attr_name} IN {missing_values} THEN NULL::FLOAT
-               ELSE {attr_name}::FLOAT
+               {attr_name} IN {missing_values} THEN NULL::DOUBLE
+               ELSE {attr_name}::DOUBLE
             END AS {attr_name}
         """)
     return rel
@@ -434,7 +437,7 @@ def convert_to_silver(
        * - ``NOTE``
          - ``STRUCT``
          - Event attributes; field names and types are inherited from the
-           bronze columns (continuous fields are ``FLOAT``, string fields are ``VARCHAR``).
+           bronze columns (continuous fields are ``DOUBLE``, string fields are ``VARCHAR``).
 
     For example, a row may look like
     ``{PERSON_ID: 12345, DATE: 2025-06-04, RELATIONS: {DWELLING_ID: 3}, NOTE: {attr1: 10, attr2: "Amsterdam"}}``.

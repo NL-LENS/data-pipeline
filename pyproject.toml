@@ -54,6 +54,7 @@ dev = [
     "prek",
     "ipython",
     "types-tqdm",
+    "types-PyYAML",
 ]
 docs = [
     "sphinx",
@@ -142,6 +143,9 @@ filename = "CITATION.cff"
 
 [[tool.bumpversion.files]]
 filename = "docs/conf.py"
+
+[tool.mypy]
+files = ["src/", "scripts/"]
 
 [[tool.mypy.overrides]]
 module = ["pyarrow.*"]

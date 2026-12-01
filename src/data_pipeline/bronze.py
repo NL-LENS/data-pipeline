@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
+from itertools import filterfalse
 from pathlib import Path
 import duckdb
 import polars as pl
@@ -23,6 +24,27 @@ DEFAULT_CHUNKSIZE = 1_000_000
 logger = logging.getLogger(__name__)
 
 
+def _select_column_subset(all_columns: list[str], keep_cols: list[str], source_file: Path | str) -> list[str]:
+    """Select a subset of columns from a reference list."""
+    n_col_max = 20
+    cols_to_load = []
+    keep_cols = list(filterfalse(lambda x: "-" in x, keep_cols))  # filter entries like "01-01"
+    upper_columns = [col.upper() for col in all_columns]
+    column_dict = dict(zip(upper_columns, all_columns, strict=True))
+    for col in keep_cols:
+        if col in column_dict:
+            cols_to_load.append(column_dict[col])
+        else:
+            msg = f"Columns {col} not found in dataset {source_file}"
+            raise RuntimeError(msg)
+
+    n_selected_cols = len(cols_to_load)
+    remaining_cols = list(set(all_columns) - set(cols_to_load))
+    n_additional_cols = min(len(remaining_cols), n_col_max - n_selected_cols)
+    cols_to_load += remaining_cols[:n_additional_cols]
+    return cols_to_load
+
+
 @dataclass
 class BronzeConfig:
     """Config for bronze processing.
@@ -37,8 +59,12 @@ class BronzeConfig:
         First year for the reference period.
     end_year:
         Last year of the reference period.
+    keep_vars:
+        If given, only process those variables and discard the rest. In addition,
+        the raw file is not processed in chunks, but is loaded
+        fully into memore before writing to the output.
     chunk_size:
-        Chunk size for processing the .sav files.
+        Chunk size for processing the .sav files. Defaults to :py:const:`DEFAULT_CHUNKSIZE`.
     num_processes:
         Number of processes for reading each chunk of the .sav files.
         Defaults to 1, i.e. no multiprocessing.
@@ -51,14 +77,15 @@ class BronzeConfig:
     Within the datasets matched by `source_filename_regex` and `source_path_regex`,
     only the highest version within source_path and `ref_period` is used.
     Files without read permission are ignored.
-
+    `keep_vars` is a work-around and will be removed in a later version.
     """
 
     source_filename_regex: str
     source_path_regex: str
     start_year: int
     end_year: int
-    chunk_size: int | None = None
+    keep_vars: list[str] | None = None
+    chunk_size: int = DEFAULT_CHUNKSIZE
     num_processes: int = 1
 
 
@@ -107,9 +134,7 @@ def parse_sav_meta(source_path: Path, source_filename: Path | str) -> Sequence[S
 def stream_to_bronze(
     source_file: Path | str,
     dest_file: Path | str,
-    chunk_size: int,
-    *,
-    num_processes: int = 1,
+    config: BronzeConfig,
     n_rows: int | None = None,
 ) -> None:
     """Stream a source .sav file to bronze Parquet.
@@ -120,14 +145,11 @@ def stream_to_bronze(
         Path to the source file.
     dest_file : Path or str
         Path to the output Parquet file.
-    chunk_size : int
-        Number of rows to read per chunk.
-    num_processes : int
-        Number of processes to read each chunk with. With 1 (the default),
-        chunks are read without multiprocessing.
+    config: BronzeConfig.
+        BronzeConfig with more parameters.
     n_rows : int or None
-        Number of rows to read from the start of the file. With None (the
-        default), all rows are read.
+        Number of rows to read from the start of the file. Defaults
+        to `None`, in which cas all rows are read.
     """
     # NOTE: uses a work-around with a while loop + offsets + row_limit
     # instead of pyreadstat.read_file_in_chunks.
@@ -139,15 +161,27 @@ def stream_to_bronze(
     if n_rows is not None:
         total_rows = min(total_rows, n_rows)
 
+    if config.keep_vars is not None:
+        logger.info("Using workaround: loading file into memory with subset of columns.")
+        vars_to_load = _select_column_subset(meta.column_names, config.keep_vars, source_file)
+        table, _ = pyreadstat.read_sav(source_file, usecols=vars_to_load, row_limit=total_rows, output_format="polars")
+        table.columns = [col.upper() for col in table.columns]
+        arrow = table.to_arrow()
+
+        with pq.ParquetWriter(dest_file, table.schema) as writer:
+            for batch in tqdm(arrow.to_batches(max_chunksize=config.chunk_size), desc="Writing to parquet"):
+                writer.write_batch(batch)
+        return
+
     # Read sample table for the schema; convert to upper
     sample_table, _ = pyreadstat.read_sav(source_file, output_format="polars", row_limit=1000)
     sample_table.columns = [col.upper() for col in sample_table.columns]
     parquet_schema = sample_table.to_arrow().schema
 
     with pq.ParquetWriter(dest_file, parquet_schema) as writer:
-        for offset in tqdm(range(0, total_rows, chunk_size), unit="chunk", desc=Path(source_file).name):
-            row_limit = min(chunk_size, total_rows - offset)
-            chunk = _read_sav_chunk(source_file, offset, row_limit, num_processes)
+        for offset in tqdm(range(0, total_rows, config.chunk_size), unit="chunk", desc=Path(source_file).name):
+            row_limit = min(config.chunk_size, total_rows - offset)
+            chunk = _read_sav_chunk(source_file, offset, row_limit, config.num_processes)
 
             chunk.columns = [col.upper() for col in chunk.columns]
             table = chunk.to_arrow()
@@ -187,7 +221,7 @@ def ingest_source(
     source_path: Path,
     source_filename: Path,
     dest_file: Path | str,
-    config: BronzeConfig | None = None,
+    config: BronzeConfig,
 ) -> None:
     """Ingest a source file from raw to bronze.
 
@@ -207,8 +241,8 @@ def ingest_source(
     dest_file:
         The full path to the .parquet file to write.
     config:
-        BronzeConfig whose `chunk_size` and `num_processes` are used for
-        processing the .sav file. If None, the defaults are used.
+        BronzeConfig whose fields are used for processing the
+        .sav file.
 
     Raises
     ------
@@ -221,12 +255,7 @@ def ingest_source(
     file_metadata = FileMetaRecord.from_table(lookup=lookup, table=source_manifest)
 
     full_path_to_sav_file = source_path / source_filename
-    chunk_size = DEFAULT_CHUNKSIZE
-    num_processes = 1
-    if config is not None:
-        chunk_size = config.chunk_size or DEFAULT_CHUNKSIZE
-        num_processes = config.num_processes
-    stream_to_bronze(full_path_to_sav_file, dest_file, chunk_size, num_processes=num_processes)
+    stream_to_bronze(full_path_to_sav_file, dest_file, config)
 
     # Update file metadata
     last_modified, file_size_mb = get_file_stats(full_path_to_sav_file)

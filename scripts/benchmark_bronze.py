@@ -20,6 +20,7 @@ from itertools import product
 from pathlib import Path
 from time import perf_counter
 from data_pipeline.bronze import DEFAULT_CHUNKSIZE
+from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import read_sav_meta
 from data_pipeline.bronze import stream_to_bronze
 
@@ -43,8 +44,16 @@ def time_stream_to_bronze(
     n_rows: int,
 ) -> float:
     """Return the seconds `stream_to_bronze` takes for one setting."""
+    config = BronzeConfig(
+        source_filename_regex="",
+        source_path_regex="",
+        start_year=2000,
+        end_year=2001,
+        num_processes=num_processes,
+        chunk_size=chunk_size,
+    )
     start = perf_counter()
-    stream_to_bronze(source_file, dest_file, chunk_size, num_processes=num_processes, n_rows=n_rows)
+    stream_to_bronze(source_file, dest_file, config, n_rows=n_rows)
     elapsed = perf_counter() - start
     dest_file.unlink()
     return elapsed

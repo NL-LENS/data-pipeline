@@ -441,8 +441,6 @@ def convert_to_silver(
 
     The mapping of columns in bronze to columns in silver is defined
     in the SilverConfig.
-    No column for the event type is created; this should be specified
-    in the location where the file is stored, using hive partitioning.
 
     The function processes data, using the column configuration from :py:class:`~data_pipeline.silver.SilverConfig`:
         1. Drops rows based on filter_col in the configuration

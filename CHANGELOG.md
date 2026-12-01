@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default is no multiprocessing.
 - Option `n_rows` in `stream_to_bronze` to read only the first rows of a file.
 - Script `scripts/benchmark_bronze.py` to benchmark chunk sizes and numbers of processes.
+- Options to restrict bronze to subset of variables with `keep_vars`, and to process the `.sav`
+  file fully in-memory, by setting `chunk_size=-1`. See [#113](https://github.com/NL-LENS/data-pipeline/pull/113)
+  These are temporary work-arounds that may be removed in the future.
 
 ### Removed
 

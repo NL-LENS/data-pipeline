@@ -171,7 +171,7 @@ class TestMissingKeyDetector:
     def test_enum_key_without_null_member(self, db_con: DuckDBPyConnection):
         """Test that a categorical secondary key with missing values does not get a 'None' member."""
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS, "SEC": [*(["R", "B"] * 9), "R", ""]})
-        col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", {"R": "person", "B": "company"})]
+        col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", {"R": "entity1", "B": "entity2"})]
 
         result, _ = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
 
@@ -228,8 +228,7 @@ class TestMissingKeyDetector:
 
     def test_drop_missing_keys_raises_above_max_frac(self, db_con: DuckDBPyConnection):
         """Test that dropping too many rows raises an error."""
-        n_missing = len(DIGIT_IDS)
-        assert n_missing / (len(DIGIT_IDS) + n_missing) > MAX_FRAC_DROP_MISSING_KEYS
+        n_missing = math.ceil(len(DIGIT_IDS) * (MAX_FRAC_DROP_MISSING_KEYS)) + 2
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS + [""] * n_missing})
 
         with pytest.raises(RuntimeError, match="missing primary key"):

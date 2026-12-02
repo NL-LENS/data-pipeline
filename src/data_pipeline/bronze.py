@@ -330,7 +330,14 @@ def build(
         params = (filename_regex_param, path_regex_param, start_year_param, end_year_param)
         datasets_to_process = con.execute(sql, params).fetchall()
 
-    if len(datasets_to_process) == 0:
+    if not datasets_to_process:
+        logger.warning(
+            "No readable source files in the manifest matched filename %r, path %r, and reference years %s to %s.",
+            filename_regex_param,
+            path_regex_param,
+            config.start_year,
+            config.end_year,
+        )
         return
 
     dest_dir.mkdir(exist_ok=True, parents=True)

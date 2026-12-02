@@ -1,12 +1,13 @@
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
-import math
 import duckdb
 import numpy as np
 import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
-from data_pipeline.column_classifier import INTEGER_PATTERN, N_SIGMA, APPROX_SD
+from data_pipeline.column_classifier import APPROX_SD
+from data_pipeline.column_classifier import N_SIGMA
 from data_pipeline.column_classifier import ColumnClassifier
 from data_pipeline.column_classifier import ColumnStats
 from data_pipeline.column_classifier import ColumnType
@@ -198,25 +199,6 @@ class TestColumnClassifier(TestData):
         for col, config in input_dict.items():
             expected_type = config.expected_attr_type
             assert result[col] == expected_type, f"event attribute {col} incorrectly classified"
-
-    # AI-generated (Claude Opus 5.5)
-    def test_classify_with_integer_pattern(self, db_con: DuckDBPyConnection):
-        """Test that only integer strings are numeric when using the integer pattern, as for keys."""
-        input_dict = {
-            "int_strings": ColumnConfig(ColumnType.CONTINUOUS, None, generation_func=lambda td: td.make_identifiers()),
-            "decimal_strings": ColumnConfig(
-                ColumnType.CONTINUOUS,
-                None,
-                generation_func=lambda td: td.rng.random(td.sample_size).astype(str),
-                expected_attr_type=ColumnType.STRING,
-            ),
-            "alphanumeric_strings": ColumnConfig(ColumnType.STRING, None),
-            "categorical_strings": ColumnConfig(ColumnType.CATEGORICAL, ["R", "not_R"]),
-        }
-        rel, col_meta = self.generate_input_data(db_con, input_dict)
-        result = ColumnClassifier(rel, col_meta, numeric_pattern=INTEGER_PATTERN).run()
-        for col, config in input_dict.items():
-            assert result[col] == config.expected_attr_type, f"column {col} incorrectly classified"
 
     # AI-generated (Claude Opus 5.5)
     def test_classify_all_nan_or_null(self, db_con: DuckDBPyConnection):

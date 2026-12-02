@@ -47,27 +47,6 @@ See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
 """
 
 
-# AI-generated (Claude Opus 5.5)
-INTEGER_PATTERN = r"\s*[+-]?\d+\s*"
-r"""Regular expression selecting VARCHAR values that are integers, used for primary and secondary keys.
-
-The pattern is matched against the whole value with DuckDB's ``regexp_full_match``,
-so it needs no anchors. In order, a matching value consists of:
-
-- ``\s*``: optional leading whitespace;
-- ``[+-]?``: an optional sign;
-- ``\d+``: one or more digits;
-- ``\s*``: optional trailing whitespace.
-
-Matches, for instance, ``"42"``, ``" -7 "`` and ``"000123456"``. Leading zeros are
-lost once such a key is cast to BIGINT. Does not match ``""``, ``"12.5"``, ``"1E3"`` or
-``"AB123"``, so key columns with such values are kept as VARCHAR instead of being
-rounded or failing the cast to BIGINT.
-
-See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
-"""
-
-
 # AI-edited (Claude Opus 5.5): renamed from NoteAttributeType, added STRING and extended the docstring
 class ColumnType(StrEnum):
     """Encodes types of columns: note attributes as well as primary and secondary keys.
@@ -89,7 +68,10 @@ class ColumnType(StrEnum):
 # AI-generated (Claude Opus 5.5)
 @dataclass
 class ColumnStats:
-    """Statistics of one column, from which :py:class:`ColumnClassifier` derives its type.
+    """Statistics of one column, from which its type is derived.
+
+    :py:class:`ColumnClassifier` computes them for NOTE attributes, and
+    :py:class:`~data_pipeline.key_columns.KeyColumnCleaner` for primary and secondary keys.
 
     Parameters
     ----------
@@ -103,9 +85,10 @@ class ColumnStats:
         Only computed for columns with value labels.
     has_non_numeric
         True if the column is VARCHAR and at least one value that is neither NULL
-        nor blank does not match the numeric pattern of the classifier.
+        nor blank does not match the numeric pattern: :py:data:`NUMERIC_PATTERN` for NOTE
+        attributes, :py:data:`~data_pipeline.key_columns.INTEGER_PATTERN` for keys.
     exact_distinct
-        Exact count of distinct values. Only computed if
+        Exact count of distinct values. :py:class:`ColumnClassifier` only computes it if
         :py:attr:`~data_pipeline.column_classifier.ColumnStats.needs_exact_count` is True.
     is_temporal
         True if the column has a date, time or timestamp type. No other statistics are
@@ -144,7 +127,11 @@ class ColumnStats:
 
 # AI-edited (Claude Opus 5.5): rewritten from the hand-written AttributeClassifier
 class ColumnClassifier:
-    """Classifier for columns: primary/secondary keys and event attributes.
+    """Classifier for event attributes, the NOTE columns.
+
+    Primary and secondary keys are classified by
+    :py:class:`~data_pipeline.key_columns.KeyColumnCleaner` instead, with the same rule in
+    :py:meth:`ColumnStats.classify`, once their missing values are known.
 
     Parameters
     ----------
@@ -152,12 +139,6 @@ class ColumnClassifier:
         Relation with the data to operate on.
     col_meta
         Metadata of the columns in `rel` to classify.
-    numeric_pattern
-        Regular expression that non-blank values of a VARCHAR column must fully
-        match for the column to be considered numeric. Defaults to
-        :py:data:`~data_pipeline.column_classifier.NUMERIC_PATTERN` (decimals, optionally
-        in scientific notation).
-        For key columns, use :py:data:`~data_pipeline.column_classifier.INTEGER_PATTERN`.
 
     Notes
     -----
@@ -176,7 +157,8 @@ class ColumnClassifier:
         - its exact count of distinct values is at most the number of value labels.
 
     Of the remaining columns, a column is classified as string if it is of VARCHAR type and at least
-    one value that is neither NULL nor blank does not match `numeric_pattern`, for
+    one value that is neither NULL nor blank does not match
+    :py:data:`~data_pipeline.column_classifier.NUMERIC_PATTERN`, for
     instance alphanumeric identifiers such as "AB12345". Otherwise, it is
     classified as continuous.
 
@@ -186,10 +168,9 @@ class ColumnClassifier:
     See :py:class:`~data_pipeline.column_classifier.ColumnStats`.
     """
 
-    def __init__(self, rel: DuckDBPyRelation, col_meta: list[SavColumnMeta], numeric_pattern: str = NUMERIC_PATTERN):
+    def __init__(self, rel: DuckDBPyRelation, col_meta: list[SavColumnMeta]):
         self.rel = rel
         self.col_meta = col_meta
-        self.numeric_pattern = numeric_pattern
 
     def run(self) -> dict[str, str]:
         """Classify the columns.
@@ -228,7 +209,7 @@ class ColumnClassifier:
                     targets.append((col, "all_missing"))
             if col_types[col] == "VARCHAR":
                 queries.append(
-                    f"bool_or(NOT regexp_full_match({col}, '{self.numeric_pattern}') AND trim({col}) <> '') IS TRUE"
+                    f"bool_or(NOT regexp_full_match({col}, '{NUMERIC_PATTERN}') AND trim({col}) <> '') IS TRUE"
                 )
                 targets.append((col, "has_non_numeric"))
 

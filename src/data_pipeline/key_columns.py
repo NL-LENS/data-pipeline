@@ -1,24 +1,27 @@
 # AI-generated (Claude Opus 5.5): this whole module
-"""Detect missing values in primary and secondary key columns."""
+"""Clean primary and secondary key columns: remove their missing values and cast them to their types."""
 
 import math
 from dataclasses import dataclass
 from _duckdb import DuckDBPyRelation
+from data_pipeline.column_classifier import ColumnStats
+from data_pipeline.column_classifier import ColumnType
 from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
+from data_pipeline.duckdb_base import DUCKDB_TEMPORAL_TYPES
 from data_pipeline.schemas import SavColumnMeta
 
 MIN_FRAC_DIGIT_KEY_VALUES = 0.9
 """Smallest fraction of distinct values with a digit for a VARCHAR key to count as a numbered key.
 
 In a numbered key, such as ``"000012345"`` or ``"AB012345"``, values without any digit,
-such as ``"ONBEKEND"``, mark missing values. See :py:class:`MissingKeyDetector`.
+such as ``"ONBEKEND"``, mark missing values. See :py:class:`KeyColumnCleaner`.
 """
 
 
 MIN_PLACEHOLDER_DIGITS = 4
 """Smallest number of nines in a placeholder code for a missing key, such as ``9999`` or ``999999999``.
 
-Shorter codes, such as ``99``, are too often valid values. See :py:class:`MissingKeyDetector`.
+Shorter codes, such as ``99``, are too often valid values. See :py:class:`KeyColumnCleaner`.
 """
 
 
@@ -28,14 +31,14 @@ for the labels to declare missing values.
 
 Identifiers have many distinct values, of which only a few, such as ``999999999``, have a label.
 A key with more labels has labels for its categories, such as municipality codes, even if
-some of its values have no label. See :py:class:`MissingKeyDetector`.
+some of its values have no label. See :py:class:`KeyColumnCleaner`.
 """
 
 
 MAX_LISTED_MISSING_VALUES = 1000
 """Largest number of distinct missing values of a key column that are filtered as a list.
 
-:py:class:`MissingKeyDetector` lists the missing values of each key column once, and filters
+:py:class:`KeyColumnCleaner` lists the missing values of each key column once, and filters
 on that list, which is much faster than its rules. For a column with more distinct missing
 values, it filters on the rules instead.
 """
@@ -49,13 +52,33 @@ Matches ``"A"``, ``"é"`` and ``"12"``; does not match ``""``, ``"   "``, ``"-"`
 """
 
 
+INTEGER_PATTERN = r"\s*[+-]?\d+\s*"
+r"""Regular expression selecting VARCHAR key values that are integers.
+
+The pattern is matched against the whole value with DuckDB's ``regexp_full_match``,
+so it needs no anchors. In order, a matching value consists of:
+
+- ``\s*``: optional leading whitespace;
+- ``[+-]?``: an optional sign;
+- ``\d+``: one or more digits;
+- ``\s*``: optional trailing whitespace.
+
+Matches, for instance, ``"42"``, ``" -7 "`` and ``"000123456"``. Leading zeros are
+lost once such a key is cast to BIGINT. Does not match ``""``, ``"12.5"``, ``"1E3"`` or
+``"AB123"``, so key columns with such values are kept as VARCHAR instead of being
+rounded or failing the cast to BIGINT.
+
+See :py:class:`KeyColumnCleaner`.
+"""
+
+
 @dataclass
 class KeyColumnProfile:
-    """A primary or secondary key column, profiled by :py:class:`MissingKeyDetector`.
+    """A primary or secondary key column, profiled by :py:class:`KeyColumnCleaner`.
 
-    Holds the statistics from which the detector decides which values of the column are
-    missing, the missing values it finds, and the SQL for these decisions.
-    See the rules in :py:class:`MissingKeyDetector`.
+    Holds the statistics from which the cleaner decides which values of the column are
+    missing and the type of the column, the missing values it finds, and the SQL for these
+    decisions. See the rules in :py:class:`KeyColumnCleaner`.
 
     Parameters
     ----------
@@ -72,7 +95,16 @@ class KeyColumnProfile:
         or None if the column has no such value.
     missing_values
         The missing values, with NULL as None, and their number of rows;
-        None until :py:meth:`MissingKeyDetector.find_missing` has listed them.
+        None until :py:meth:`KeyColumnCleaner.find_missing` has listed them.
+    n_valid
+        Number of distinct values that are not missing.
+    has_non_integer
+        Whether a VARCHAR value that is not missing, nor blank, does not match
+        :py:data:`INTEGER_PATTERN`.
+    smallest_valid_values
+        The smallest values that are not missing, in ascending order, at most as many as the
+        value labels: all of them, the members of the ENUM, if the column is categorical.
+        None if the column has no value labels or no values that are not missing.
     """
 
     meta: SavColumnMeta
@@ -81,6 +113,9 @@ class KeyColumnProfile:
     n_with_digit: int = 0
     max_length: int | None = None
     missing_values: dict | None = None
+    n_valid: int = 0
+    has_non_integer: bool = False
+    smallest_valid_values: list | None = None
 
     @property
     def name(self) -> str:
@@ -114,6 +149,37 @@ class KeyColumnProfile:
         """
         n_labels = len(self.meta.value_labels or {})
         return 0 < n_labels <= MAX_FRAC_MISSING_LABELS * self.n_unlabelled
+
+    @property
+    def column_type(self) -> ColumnType:
+        """Type of the column once its missing values are NULL.
+
+        Follows the rule in :py:meth:`~data_pipeline.column_classifier.ColumnStats.classify`.
+        A column whose values are all missing is not categorical, since an ENUM needs a member.
+        """
+        stats = ColumnStats(
+            n_labels=None if self.meta.value_labels is None else len(self.meta.value_labels),
+            all_missing=self.n_valid == 0,
+            has_non_numeric=self.has_non_integer,
+            exact_distinct=None if self.n_valid == 0 else self.n_valid,
+        )
+        return stats.classify()
+
+    @property
+    def cleaned(self) -> str:
+        """SQL expression for the column with its missing values set to NULL, cast to its type.
+
+        Categorical columns are cast to an ENUM of their values, string columns to VARCHAR,
+        and continuous columns to BIGINT.
+        """
+        value = f"CASE WHEN {self.is_missing} THEN NULL ELSE {self.name} END"
+        column_type = self.column_type
+        if column_type == ColumnType.CATEGORICAL:
+            members = ", ".join(_sql_string(str(member)) for member in self.smallest_valid_values or [])
+            return f"CAST({value} AS ENUM({members}))"
+        if column_type == ColumnType.STRING:
+            return f"CAST({value} AS VARCHAR)"
+        return f"CAST({value} AS BIGINT)"
 
     def text(self, column: str) -> str:
         """Return SQL for the value as text: trimmed if VARCHAR, else as an integer (NULL if not integral)."""
@@ -179,6 +245,22 @@ class KeyColumnProfile:
         nan = f"isnan({column}) OR " if self.is_float else ""  # rule 1
         return f"coalesce({nan}({condition}), FALSE)"
 
+    def valid_queries(self, column: str, is_missing: str) -> list[tuple[str, str]]:
+        """Return pairs of the attribute to set and the SQL that computes it over the distinct values in `column`.
+
+        Only values that are not missing, as the boolean column `is_missing` marks them, count.
+        """
+        valid = f"NOT {is_missing}"
+        queries = [("n_valid", f"count(*) FILTER (WHERE {valid})")]
+        if self.is_varchar:
+            non_integer = f"NOT regexp_full_match({column}, '{INTEGER_PATTERN}') AND trim({column}) <> ''"
+            queries.append(("has_non_integer", f"(bool_or({non_integer}) FILTER (WHERE {valid})) IS TRUE"))
+        n_labels = len(self.meta.value_labels or {})
+        if n_labels > 0:
+            # the n smallest values, a cheap aggregate, hold all values of a categorical column
+            queries.append(("smallest_valid_values", f"min({column}, {n_labels}) FILTER (WHERE {valid})"))
+        return queries
+
     @property
     def is_missing(self) -> str:
         """SQL condition that is true for a missing value of the column; never NULL.
@@ -231,7 +313,7 @@ def _format_key_value(value: object) -> str:
 
 @dataclass
 class MissingKeyReport:
-    """Missing values found in the key columns by :py:class:`MissingKeyDetector`.
+    """Missing values found in the key columns by :py:class:`KeyColumnCleaner`.
 
     Parameters
     ----------
@@ -286,11 +368,12 @@ class MissingKeyReport:
         return "\n".join(lines)
 
 
-class MissingKeyDetector:
-    """Detector of missing values in primary and secondary key columns.
+class KeyColumnCleaner:
+    """Cleaner of primary and secondary key columns: removes their missing values and casts them to their types.
 
     Rows with a missing value in any primary key column are dropped, and missing
-    values in secondary key columns are set to NULL.
+    values in secondary key columns are set to NULL. Each key column is then cast to
+    BIGINT, an ENUM or VARCHAR.
 
     Parameters
     ----------
@@ -326,11 +409,23 @@ class MissingKeyDetector:
     Rules 3 and 4 are heuristics for undeclared markers. The report lists the most frequent
     missing values of each column, so that wrongly removed values can be spotted.
 
+    The type of a key column follows from its values that are not missing, by the rule in
+    :py:meth:`~data_pipeline.column_classifier.ColumnStats.classify`, which also types the
+    NOTE attributes:
+
+    - categorical, cast to an ENUM of its values, if it has value labels and at most as many
+      distinct values as value labels;
+    - string, kept as VARCHAR, if it is VARCHAR and a value that is not blank does not match
+      :py:data:`INTEGER_PATTERN`, such as ``"AB012345"`` or ``"12.5"``;
+    - continuous, cast to BIGINT, otherwise.
+
+    A key whose values are all missing is not categorical, since an ENUM needs a member.
+
     The rules are evaluated on the distinct values of each key column, with their number of
-    rows: one query profiles the column for rules 3 to 5, and one lists its missing values.
-    Another query counts the rows to drop. The returned relation compares each key with its
-    list of missing values, which is much faster than the rules, so that later steps do not
-    evaluate them.
+    rows: one query profiles the column for rules 3 to 5, and one lists its missing values and
+    counts its other values for its type. Another query counts the rows to drop. The returned
+    relation compares each key with its list of missing values, which is much faster than the
+    rules, so that later steps do not evaluate them.
     """
 
     n_reported_values: int = 10
@@ -342,15 +437,12 @@ class MissingKeyDetector:
         self.primary_key_columns = primary_key_columns
 
     def run(self) -> tuple[DuckDBPyRelation, MissingKeyReport]:
-        """Return the relation without missing key values, and the report of what was removed."""
+        """Return the relation without missing key values and with the keys cast, and the report of what was removed."""
         keys = self.profile()
         self.find_missing(keys)
         report = self.report(keys)
 
-        select = [
-            f"CASE WHEN {keys[col].is_missing} THEN NULL ELSE {col} END AS {col}" if col in keys else col
-            for col in self.rel.columns
-        ]
+        select = [f"{keys[col].cleaned} AS {col}" if col in keys else col for col in self.rel.columns]
         rel = self.rel.select(", ".join(select))
         if len(self.primary_key_columns) > 0:
             rel = rel.filter(" AND ".join(f"{col} IS NOT NULL" for col in self.primary_key_columns))
@@ -361,9 +453,19 @@ class MissingKeyDetector:
         return self.rel.aggregate(f"{column} AS value, count(*) AS n", column)
 
     def profile(self) -> dict[str, KeyColumnProfile]:
-        """Profile each key column for rules 3 to 5, in one query over its distinct values."""
+        """Profile each key column for rules 3 to 5, in one query over its distinct values.
+
+        Raises
+        ------
+        RuntimeError
+            If a key column is a date, time or timestamp.
+        """
         col_types = dict(zip(self.rel.columns, self.rel.types, strict=True))
         keys = {meta.variable: KeyColumnProfile(meta, str(col_types[meta.variable])) for meta in self.col_meta}
+        for key in keys.values():
+            if key.duckdb_type in DUCKDB_TEMPORAL_TYPES:
+                msg = f"Column {key.name} is a date, time or timestamp, and cannot be used as a key. Check the config."
+                raise RuntimeError(msg)
 
         for key in keys.values():
             queries = key.profile_queries("value")
@@ -373,10 +475,21 @@ class MissingKeyDetector:
         return keys
 
     def find_missing(self, keys: dict[str, KeyColumnProfile]) -> None:
-        """List the missing values of each key column, in one query over its distinct values."""
+        """List the missing values of each key column, and count its other values for its type.
+
+        Runs one query over the distinct values of each key column.
+        """
         for key in keys.values():
-            missing = self.distinct_values(key.name).filter(f"value IS NULL OR {key.matches_rules('value')}")
-            key.missing_values = dict(missing.fetchall())
+            flagged = self.distinct_values(key.name).select(
+                f"value, n, (value IS NULL OR {key.matches_rules('value')}) AS is_missing"
+            )
+            queries = key.valid_queries("value", "is_missing")
+            missing_list = "list({'value': value, 'n': n}) FILTER (WHERE is_missing)"
+            aggregates = ", ".join([missing_list, *(query for _, query in queries)])
+            missing, *values = flagged.aggregate(aggregates).fetchall()[0]
+            key.missing_values = {row["value"]: row["n"] for row in missing or []}
+            for (field_name, _), value in zip(queries, values, strict=True):
+                setattr(key, field_name, value)
 
     def report(self, keys: dict[str, KeyColumnProfile]) -> MissingKeyReport:
         """Report the missing values of each key column, and count the rows to drop."""

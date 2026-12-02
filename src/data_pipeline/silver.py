@@ -11,11 +11,10 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
-from data_pipeline.column_classifier import INTEGER_PATTERN
 from data_pipeline.column_classifier import ColumnClassifier
 from data_pipeline.column_classifier import ColumnType
 from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
-from data_pipeline.missing_keys import MissingKeyDetector
+from data_pipeline.key_columns import KeyColumnCleaner
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -33,10 +32,10 @@ MAX_FRAC_DROP_DATE_CONVERSION = 0.2
 
 # AI-generated (Claude Opus 5.5)
 MAX_FRAC_DROP_MISSING_KEYS = 0.2
-"""Largest fraction of rows that :py:func:`drop_missing_keys` may drop for a missing primary key.
+"""Largest fraction of rows that :py:func:`clean_key_columns` may drop for a missing primary key.
 
 A larger fraction suggests that the configuration names the wrong key columns, or that
-:py:class:`~data_pipeline.missing_keys.MissingKeyDetector` takes valid values for missing ones.
+:py:class:`~data_pipeline.key_columns.KeyColumnCleaner` takes valid values for missing ones.
 """
 
 
@@ -339,13 +338,15 @@ def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
 
 
 # AI-generated (Claude Opus 5.5)
-def drop_missing_keys(
+def clean_key_columns(
     rel: DuckDBPyRelation, config: SilverConfig, key_cols_meta: list[SavColumnMeta]
 ) -> DuckDBPyRelation:
-    """Drop rows with a missing primary key, and set missing secondary keys to NULL.
+    """Drop rows with a missing primary key, set missing secondary keys to NULL, and cast the keys to their types.
 
-    Missing values are detected with :py:class:`~data_pipeline.missing_keys.MissingKeyDetector`, and reported
-    in the log as a warning.
+    Missing values are detected with :py:class:`~data_pipeline.key_columns.KeyColumnCleaner`, and reported
+    in the log as a warning. The cleaner also casts each key to BIGINT, an ENUM or VARCHAR: string
+    identifiers, such as alphanumeric codes, are kept as VARCHAR, and integers stored as strings are
+    cast to BIGINT.
 
     Parameters
     ----------
@@ -359,9 +360,10 @@ def drop_missing_keys(
     Raises
     ------
     RuntimeError
-        If more than :py:data:`MAX_FRAC_DROP_MISSING_KEYS` of the rows would be dropped.
+        If more than :py:data:`MAX_FRAC_DROP_MISSING_KEYS` of the rows would be dropped,
+        or if a key column is a date, time or timestamp.
     """
-    rel, report = MissingKeyDetector(rel, key_cols_meta, config.bronze_primary_key_columns).run()
+    rel, report = KeyColumnCleaner(rel, key_cols_meta, config.bronze_primary_key_columns).run()
     if report.frac_dropped > MAX_FRAC_DROP_MISSING_KEYS:
         msg = (
             f"Rows with a missing primary key are more than {MAX_FRAC_DROP_MISSING_KEYS:.0%} of the rows. "
@@ -371,46 +373,6 @@ def drop_missing_keys(
     if report.has_missing:
         logger.warning("Missing values in key columns.\n%s", report)
     return rel
-
-
-# AI-edited (Claude Opus 5.5): new signature and docstring, VARCHAR keys, and no NULL in the ENUM members
-def cast_identifier_columns(rel: DuckDBPyRelation, key_cols_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Cast all identifiers required for silver to BIGINT, ENUM or VARCHAR.
-
-    String identifiers, for instance alphanumeric codes, are kept as VARCHAR.
-    Identifiers whose values are integers stored as strings are cast to BIGINT.
-    See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
-    Assumes that missing key values are NULL, as :py:func:`drop_missing_keys` leaves them.
-
-    Parameters
-    ----------
-    rel
-        Relation with the key columns.
-    key_cols_meta
-        Metadata of the primary and secondary key columns.
-
-    Raises
-    ------
-    RuntimeError
-        If a key column is a date, time or timestamp.
-    """
-    cols_to_type = ColumnClassifier(rel, key_cols_meta, numeric_pattern=INTEGER_PATTERN).run()
-
-    cast_query = []
-    for column, type_ in cols_to_type.items():
-        if type_ == ColumnType.CONTINUOUS:
-            cast_query += [f"CAST({column} AS BIGINT) AS {column}"]
-        elif type_ == ColumnType.CATEGORICAL:
-            value_labels = rel.select(column).filter(f"{column} IS NOT NULL").distinct().order(column).fetchall()
-            value_labels_str: list[str] = [f"'{x[0]}'" for x in value_labels]
-            cast_query += [f"CAST({column} as ENUM({','.join(value_labels_str)})) AS {column}"]  # type: ignore[arg-type]
-        elif type_ == ColumnType.STRING:
-            cast_query += [f"CAST({column} AS VARCHAR) AS {column}"]
-        elif type_ == ColumnType.TEMPORAL:
-            msg = f"Column {column} is a date, time or timestamp, and cannot be used as a key. Check the config."
-            raise RuntimeError(msg)
-    full_query = f"* EXCLUDE({','.join(cols_to_type.keys())}), {','.join(cast_query)}"
-    return rel.select(full_query)
 
 
 # AI-edited (Claude Opus 5.5): metadata and missing values of the keys, use of ColumnClassifier, and the docstring
@@ -458,7 +420,8 @@ def convert_to_silver(
         1. Drops rows based on filter_col in the configuration
         2. Drops rows with a missing primary key, such as NULL, ``""`` or a placeholder
         code, and sets missing secondary keys to NULL. The dropped values are reported
-        in the log. See :py:class:`~data_pipeline.missing_keys.MissingKeyDetector`.
+        in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values.
+        See :py:class:`~data_pipeline.key_columns.KeyColumnCleaner`.
         3. Drops columns per the configuration
         4. All columns that are not dropped, used for timestamps, or primary/secondar
         keys, become NOTE attributes. Date, time and timestamp columns are temporal
@@ -497,7 +460,7 @@ def convert_to_silver(
     Raises
     ------
     RuntimeError
-        If too many rows have a missing primary key, see :py:func:`drop_missing_keys`,
+        If too many rows have a missing primary key, see :py:func:`clean_key_columns`,
         if a key column is a date, time or timestamp, or if too many event times cannot
         be converted to dates.
 
@@ -525,8 +488,7 @@ def convert_to_silver(
         SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
         for col in config.bronze_primary_key_columns + config.bronze_secondary_key_columns
     ]
-    rel = drop_missing_keys(rel, config, key_cols_meta)
-    rel = cast_identifier_columns(rel, key_cols_meta)
+    rel = clean_key_columns(rel, config, key_cols_meta)
 
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")

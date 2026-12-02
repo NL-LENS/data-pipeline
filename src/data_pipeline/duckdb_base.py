@@ -527,14 +527,18 @@ class DuckDBTable:
         with duckdb.connect(self.db_file, read_only=True) as con:
             con.sql("SET TIMEZONE='UTC'")
             where_params = where_query_params(lookup)
-            data = con.execute(f"SELECT * FROM '{self.table_name}' WHERE {where_params}", lookup.values()).fetchone()  # noqa: S608
+            query = f"SELECT * FROM '{self.table_name}' WHERE {where_params}"  # noqa: S608
+            cursor = con.execute(query, lookup.values())
+            data = cursor.fetchone()
+            columns = [column[0] for column in cursor.description]
 
         if data is None:
             msg = f"No records in database for this primary key: {lookup}"
             raise RuntimeError(msg)
 
         result: dict[str, Any] = {}
-        for (column, type_), value in zip(column_types.items(), data, strict=True):
+        for column, value in zip(columns, data, strict=True):
+            type_ = column_types[column]
             match (value, type_):
                 case (None, _):  # case: value is None
                     result[column] = value

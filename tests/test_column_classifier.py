@@ -1,11 +1,12 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 import duckdb
 import numpy as np
 import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
-from data_pipeline.column_classifier import INTEGER_PATTERN
+from data_pipeline.column_classifier import INTEGER_PATTERN, N_SIGMA, APPROX_SD
 from data_pipeline.column_classifier import ColumnClassifier
 from data_pipeline.column_classifier import ColumnStats
 from data_pipeline.column_classifier import ColumnType
@@ -268,8 +269,8 @@ class TestColumnClassifier(TestData):
             (ColumnStats(n_labels=None, approx_distinct=1), False),
             (ColumnStats(n_labels=10, approx_distinct=10), True),
             # error margin: 10 * (1 + N_SIGMA * APPROX_SD) = 17.8
-            (ColumnStats(n_labels=10, approx_distinct=17), True),
-            (ColumnStats(n_labels=10, approx_distinct=18), False),
+            (ColumnStats(n_labels=10, approx_distinct=math.floor(10 * (1 + N_SIGMA * APPROX_SD))), True),
+            (ColumnStats(n_labels=10, approx_distinct=math.ceil(10 * (1 + N_SIGMA * APPROX_SD))), False),
             (ColumnStats(n_labels=10, approx_distinct=1, all_missing=True), False),
         ],
         ids=["no_labels", "equal_to_labels", "within_margin", "beyond_margin", "all_missing"],

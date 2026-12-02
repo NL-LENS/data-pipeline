@@ -23,22 +23,40 @@ RAW_DATA_FILE_TYPES = [".sav"]
 
 # AI NOTE: regex built and updated by LLM.
 # Patterns are tried in order against the whole filename stem.
+_REFERENCE_YEAR = r"(?P<year>(?:18|19|20)\d{2})"
+_SINGLE_PERIOD = r"(?!.*\d{4}\s*-\s*\d{4})"
 FILENAME_PATTERNS = {
-    # 131209 SECMBUS 2011V2.sav (annual) or 140328 VRLSRGPERSONENTAB 200501V1.sav (monthly).
+    # 131209 SECMBUS 2011V2.sav, 140930 EIGENDOMWOZTAB1995V1.sav,
+    # 090603_RIO_B8322_1995V1.SAV, or 140328 VRLSRGPERSONENTAB 200501V1.sav.
     "release_date_prefix": re.compile(
-        r"\d{6}\s+\D+\s+(?P<year>\d{4})(?P<month>\d{2})?V(?P<version>\d+)", re.IGNORECASE
-    ),
-    # INPA2024TABV2.sav (annual) or SPOLIS200905V12.sav (monthly).
-    "period_before_version": re.compile(
-        r"(?!\d{6}\s)"  # Release-date prefixes have their own rule.
-        r"(?!.*\d{4}\s*-\s*\d{4})"  # A year range does not give a single reference period.
-        r"(?:[A-Z][^.]*?)?(?<!\d)(?P<year>\d{4})(?P<month>\d{2})?[^.]*?V(?P<version>\d+)",
+        rf"{_SINGLE_PERIOD}"
+        r"\d{6}[ _-]+[A-Z][^.]*?(?<!\d)"
+        rf"{_REFERENCE_YEAR}"
+        r"(?P<month>\d{2})?V(?P<version>\d+)",
         re.IGNORECASE,
     ),
-    # VRLGBAOVERLIJDENTABV2026091.sav (September 2026, revision 1).
-    "period_in_version": re.compile(r"[A-Z][^.]*V(?P<year>\d{4})(?P<month>\d{2})(?P<version>\d)", re.IGNORECASE),
+    # TVLQ22021_totaal_V2.sav (April 2021, revision 2).
+    "tvl_quarter": re.compile(rf"TVLQ(?P<quarter>[1-4]){_REFERENCE_YEAR}_TOTAAL_V(?P<version>\d+)", re.IGNORECASE),
+    # DRT_BEID_20233V2.sav (July 2023, revision 2).
+    "drt_quarter": re.compile(rf"DRT_BEID_{_REFERENCE_YEAR}(?P<quarter>[1-4])V(?P<version>\d+)", re.IGNORECASE),
+    # INPA2024TABV2.sav (annual) or SPOLIS200905V12.sav (monthly).
+    "period_before_version": re.compile(
+        r"(?!\d{6}[ _-])"  # Release-date prefixes have their own rule.
+        rf"{_SINGLE_PERIOD}"
+        r"(?:[A-Z][^.]*?)?(?<!\d)"
+        rf"{_REFERENCE_YEAR}"
+        r"(?:(?P<month>\d{2})(?:\d{2})?)?(?!\d)[^.]*?V(?P<version>\d+)",
+        re.IGNORECASE,
+    ),
+    # SPOLISLONGBAANTABV20241.sav (annual) or VRLGBAOVERLIJDENTABV2026091.sav (monthly).
+    "period_in_version": re.compile(
+        rf"{_SINGLE_PERIOD}[A-Z][^.]*V{_REFERENCE_YEAR}(?P<month>\d{{2}})?(?P<version>\d)",
+        re.IGNORECASE,
+    ),
+    # EBBCPB2012n.SAV (annual, without a numeric version).
+    "ebb_annual": re.compile(rf"EBB[A-Z]*{_REFERENCE_YEAR}N", re.IGNORECASE),
     # VERDACHTEN2015.sav (annual, without a version suffix).
-    "unversioned_annual": re.compile(r"[A-Z](?:[A-Z0-9_-]*[A-Z])?(?<!V)(?P<year>\d{4})", re.IGNORECASE),
+    "unversioned_annual": re.compile(rf"[A-Z](?:[A-Z0-9_-]*[A-Z])?(?<!V){_REFERENCE_YEAR}", re.IGNORECASE),
 }
 
 
@@ -48,13 +66,14 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
     Standard versioned names contain a four-digit year, an optional two-digit
     month, and optional intervening text before the `V` and its version digits.
     For names with a six-digit release date prefix, use the period after the
-    dataset name. A `VYYYYMMn` suffix supplies the reference month and
-    single-digit revision when no period appears before the suffix.
+    dataset name. A `VYYYYn` or `VYYYYMMn` suffix supplies the reference year
+    or month and single-digit revision when no period appears before the suffix.
     An unversioned dataset code ending in a letter followed directly by four
     year digits has an annual reference period.
 
-    Reference periods are represented as midnight UTC on the first day of
-    the month, or January 1 for annual files. Months must be `01` through `12`.
+    Reference periods are represented as midnight UTC on the first day of the
+    month or quarter, or January 1 for annual files. Years must be between 1800
+    and 2099 and months must be `01` through `12`.
     A recognized layout with an invalid date returns `None` for the period.
     Without a matching layout, both values are `None` and the flag is `False`.
 
@@ -66,7 +85,7 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
     >>> period, version, recognized = parse_filename("VRLGBAOVERLIJDENTABV2026091.sav")
     >>> period.isoformat(), version, recognized
     ('2026-09-01T00:00:00+00:00', 1, True)
-    >>> parse_filename("SOMEBUSV20241.sav")
+    >>> parse_filename("SOMEBUSV421.sav")
     (None, None, False)
     """
     stem = Path(filename).stem
@@ -78,9 +97,10 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
         fields = match.groupdict()
         version_digits = fields.get("version")
         version = int(version_digits) if version_digits else None
-        year, month = int(match["year"]), int(fields.get("month") or 1)
+        quarter = fields.get("quarter")
+        month = (int(quarter) - 1) * 3 + 1 if quarter else int(fields.get("month") or 1)
         try:
-            ref_period = datetime(year, month, 1, tzinfo=UTC)
+            ref_period = datetime(int(match["year"]), month, 1, tzinfo=UTC)
         except ValueError:
             ref_period = None
         return ref_period, version, True

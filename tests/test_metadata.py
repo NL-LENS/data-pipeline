@@ -69,6 +69,7 @@ class TestCollectFileInfo:
         Path("data1/file_d.sas7bdat"),
         Path("data1/file_e.xlsx"),
         Path("data2/file_f.SAV"),
+        Path("data2/file_g.SaV"),
     ]
     paths_without_access: ClassVar = [Path("data1/file_c.sav")]
 
@@ -111,7 +112,9 @@ class TestCollectFileInfo:
             assert file.last_modified <= expected_time_bound, "Wrong access times"
 
         expected_metadata = [
-            (data_source_dir / x.parent, Path(x.name)) for x in self.path_list if x.suffix in RAW_DATA_FILE_TYPES
+            (data_source_dir / x.parent, Path(x.name))
+            for x in self.path_list
+            if x.suffix.lower() in RAW_DATA_FILE_TYPES
         ]
         assert len(file_metadata) == len(expected_metadata), "Incorrect number of files parsed."
 
@@ -126,7 +129,7 @@ class TestCollectFileInfo:
         expected_metadata = [
             (data_source_dir / x.parent, Path(x.name), x not in self.paths_without_access)
             for x in self.path_list
-            if x.suffix in RAW_DATA_FILE_TYPES
+            if x.suffix.lower() in RAW_DATA_FILE_TYPES
         ]
         parsed_metadata = [(f.source_path, f.source_filename, f.read_access) for f in file_metadata]
 

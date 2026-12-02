@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
+from duckdb.sqltypes import DuckDBPyType
 from data_pipeline import silver_schema
 from data_pipeline.column_classifier import INTEGER_PATTERN
 from data_pipeline.column_classifier import ColumnClassifier
@@ -24,6 +25,7 @@ from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver_schema import NoteColumn
 from data_pipeline.silver_schema import PrimaryKeyColumn
 from data_pipeline.silver_schema import SecondaryKeyColumn
+from data_pipeline.utils import _sql_numeric_list
 
 logger = logging.getLogger(__name__)
 
@@ -284,24 +286,24 @@ def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]
     duckdb.BinderException
         If the column is non-numeric but the column value label keys are float.
     """
+    sql_type = DuckDBPyType("FLOAT")
     for col_meta in attr_col_meta:
         attr_name = col_meta.variable
         if col_meta.value_labels is None:
             logger.debug("No value labels declared for %s", attr_name)
             if rel.select(attr_name).types[0] not in DUCKDB_NUMERIC_TYPES:
-                logger.debug("Casting %s to FLOAT", attr_name)
-                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS FLOAT) AS {attr_name}")
+                logger.debug("Casting %s to %s", attr_name, sql_type)
+                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS {sql_type}) AS {attr_name}")
             continue
 
         missing_values = [float(x) for x in col_meta.value_labels]
+        missing_values_sql = _sql_numeric_list(missing_values, sql_type)
 
-        # According to Kimi, the IN statement here fails if
-        # missing_values is float but the column attr_name is non-numeric.
         rel = rel.select(f"""
            * EXCLUDE {attr_name},
             CASE WHEN
-               {attr_name} IN {missing_values} THEN NULL::FLOAT
-               ELSE {attr_name}::FLOAT
+               TRY_CAST({attr_name} AS {sql_type}) IN ({missing_values_sql}) THEN NULL::{sql_type}
+               ELSE TRY_CAST({attr_name} AS {sql_type})
             END AS {attr_name}
         """)
     return rel

@@ -1,3 +1,4 @@
+import math
 import re
 from collections.abc import Iterable
 from itertools import filterfalse
@@ -5,6 +6,7 @@ from types import UnionType
 from typing import Union
 from typing import get_args
 from typing import get_origin
+from duckdb.sqltypes import DuckDBPyType
 
 _VALID_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -83,3 +85,30 @@ def is_optional(field: type | str) -> bool:
 def is_union(field: type | str) -> bool:
     """Check if a type is a UnionType."""
     return get_origin(field) is UnionType or get_origin(field) is Union
+
+
+def _sql_numeric_list(values: list[float], sql_type: DuckDBPyType) -> str:
+    """Render a list of Python floats as a SQL value list.
+
+    This should be used for passing Python lists to the relational
+    DuckDB API.
+
+    Example
+    -------
+    [1.0, 2.0] -> 1.0::FLOAT, 2.0::FLOAT
+    """
+    expected_types = [DuckDBPyType("FLOAT"), DuckDBPyType("DOUBLE")]
+    if sql_type not in expected_types:
+        msg = f"Wrong type, needs to be in {expected_types}."
+        raise TypeError(msg)
+
+    parts = []
+    for v in values:
+        f = float(v)
+        if math.isnan(f) or math.isinf(f):
+            # repr(float) gives 'nan'/'inf'/'-inf', which are not SQL literals,
+            # but the strings cast to DOUBLE.
+            parts.append(f"'{f}'::{sql_type}")
+        else:
+            parts.append(f"{f!r}::{sql_type}")
+    return ", ".join(parts)

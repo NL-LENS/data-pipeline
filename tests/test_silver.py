@@ -16,9 +16,11 @@ from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import cleanse_continuous
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
 from .conftest import TestData
+from .conftest import make_column_meta
 
 
 def get_struct_fields_and_types(
@@ -610,3 +612,15 @@ class TestMakeEventTable(TestData):
             assert rows_with_null_relations.shape[0] == rel.shape[0], (
                 f"Not all rows of {silver_schema.RELATION_COLUMN} are NULL"
             )
+
+
+def test_cleanse_continuous_varchar_column(db_con: DuckDBPyConnection):
+    """Test missing-value replacement in VARCHAR continuous columns.
+
+    See also https://github.com/duckdb/duckdb-python/issues/383
+    """
+    rel = db_con.from_arrow(pl.DataFrame({"ATTR": ["1.5", "99999", "2.5"]}).to_arrow())
+    col_meta = make_column_meta(variable="ATTR", value_labels={99999: "missing"})
+
+    result = cleanse_continuous(rel, [col_meta]).fetchall()
+    assert result == [(1.5,), (None,), (2.5,)], "Missing not converted to None."

@@ -16,6 +16,7 @@ from data_pipeline.metadata import extract_version
 from data_pipeline.metadata import filter_list
 from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
+from data_pipeline.schemas import SourceManifest
 
 
 @pytest.fixture
@@ -224,6 +225,23 @@ def test_manifest_filename_pattern(db_file: Path, tmp_path: Path) -> None:
             "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
         ).fetchall()
     assert set(rows) == set(expected)
+
+
+def test_update_older_manifest(db_file: Path, file_metadata: Sequence[FileMetaRecord]) -> None:
+    """Read and update an existing manifest without prefilled filename flags."""
+    create_manifest(file_metadata, db_file)
+    with duckdb.connect(db_file) as con:
+        con.execute("ALTER TABLE source_manifest DROP COLUMN filename_pattern_recognized")
+
+    table = SourceManifest(db_file)
+    record = FileMetaRecord.from_table(file_metadata[0].key_attributes, table=table)
+    assert record.filename_pattern_recognized is None
+    record.bronze_path = Path("output.parquet")
+    table.update(record)
+
+    updated = FileMetaRecord.from_table(record.key_attributes, table=table)
+    assert updated.bronze_path == record.bronze_path
+    assert updated.filename_pattern_recognized is None
 
 
 @mock.patch("data_pipeline.metadata.collect_file_info")

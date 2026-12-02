@@ -12,12 +12,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default is no multiprocessing.
 - Option `n_rows` in `stream_to_bronze` to read only the first rows of a file.
 - Script `scripts/benchmark_bronze.py` to benchmark chunk sizes and numbers of processes.
+- String columns, such as alphanumeric identifiers, can be used as primary and secondary keys
+  in silver. They are detected automatically and kept as `VARCHAR`; keys with integer values
+  are still cast to `BIGINT`, and short categorical keys to `ENUM`.
+- Rows with a missing primary key are dropped in silver, and missing secondary keys are set
+  to NULL. `ColumnCleaner` finds NULL and NaN, blank or punctuation-only strings,
+  words without digits in numbered keys (such as `"ONBEKEND"`), all-nines placeholder codes
+  (such as `999999999`), and labelled values if the key has few value labels: at most one for
+  every 10 distinct unlabelled values (`MAX_FRAC_MISSING_LABELS`). With more labels, as for
+  municipality codes, the labels are categories and their values are kept. The most frequent
+  missing values are reported in the log, and `convert_to_silver` raises an error if more than
+  20% of the rows would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`).
+- Option `detect_missing_cols` in `SilverConfig`: NOTE attributes whose missing values are
+  detected as for keys. Off by default, so that only NULL, NaN and the labelled values of
+  continuous attributes are missing.
 
 ### Removed
+- `AttributeClassifier` is removed. `ColumnCleaner`, in the new module
+  `data_pipeline.column_cleaner`, classifies both NOTE attributes and keys, sets their missing
+  values to NULL and casts them, following a `CleaningPolicy` for each kind of column
+  (`KEY_POLICY`, `NOTE_POLICY` and `NOTE_POLICY_DETECT`). `N_SIGMA` and `APPROX_SD` have moved
+  from `data_pipeline.silver` to `data_pipeline.column_cleaner`. NOTE attributes with value labels
+  are still ruled out as categorical by an approximate count of their distinct values, but in one
+  query per column, which reads only that column, instead of one query over all of them. Only the
+  columns that may be categorical are then grouped on their distinct values, one at a time, to
+  count them exactly. Keys, and NOTE attributes in `detect_missing_cols`, are always grouped, which
+  takes memory in proportion to their number of distinct values.
+- `cast_identifier_columns` is removed: `clean_key_columns`, which drops the rows with a missing
+  primary key, also casts the key columns to `BIGINT`, `ENUM` or `VARCHAR`.
+- `cleanse_continuous` and `convert_nans_to_null` are removed: `clean_note_columns` sets NULL,
+  NaN and the labelled values of continuous NOTE attributes to NULL, and casts continuous
+  attributes to `DOUBLE`.
 
 ### Changed
+- `NoteAttributeType` is renamed to `ColumnType`, since it now also applies to primary and
+  secondary keys, and has moved from `data_pipeline.silver` to `data_pipeline.column_cleaner`.
+  `ColumnType` has a new member `ColumnType.STRING` for VARCHAR columns with non-numeric values.
+- NOTE attributes with non-numeric string values are kept as `VARCHAR` in silver
+  and recorded as `"string"` in `event_note_types`. Before, they were cast to `FLOAT`,
+  which turned non-numeric values into NULL.
+- Columns with value labels whose values are all missing (NULL or NaN) are now continuous;
+  before, they were classified as categorical.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
+
+### Fixed
+- Classifying the columns of a relation without rows no longer fails with a `TypeError`.
+- Integer keys with blank strings no longer fail to cast to `BIGINT`: the blanks are missing values.
+- Categorical keys with NULL values no longer get a `'None'` member in their `ENUM`, and a
+  labelled key whose values are all missing is not categorical, since an `ENUM` needs a member.
+- Members of categorical keys with a quote, such as `'s-Gravenhage`, are escaped in their `ENUM`.
+- Continuous NOTE attributes are cast to `DOUBLE` instead of `FLOAT`, which changed integers
+  above 2^24 (16,777,216), such as the date `20150131` to `20150132`, and merged distinct
+  identifiers. Existing silver files with such values need to be rebuilt from bronze.
+- Date, time and timestamp columns in NOTE keep their values and DuckDB type. Before, all their
+  values became NULL, or `convert_to_silver` failed if the column had few value labels. They have
+  the new type `ColumnType.TEMPORAL`, recorded as `"temporal"` in `event_note_types`, also if they
+  have many value labels (before: `"categorical"`). Values with a value label, such as 9999-12-31,
+  are kept, and the labels are reported in the log. Existing silver files with such columns need
+  to be rebuilt from bronze.
+- Using a date, time or timestamp column as a key raises an error that names the column.
+- A labelled numeric NOTE attribute with NaN values is no longer classified as continuous
+  because NaN counted as one more distinct value. All its labelled values, possibly the whole
+  column, then became NULL. NaN is now missing in all NOTE attributes, and is set to NULL in
+  categorical attributes too.
+- NOTE attributes of numeric strings with value labels no longer fail with a `BinderException`
+  when their labelled values are set to NULL.
 
 
 ## [0.0.1] - 2026-11-11

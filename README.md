@@ -175,8 +175,9 @@ finds. Later filled in further by `lens build bronze` as files get ingested.
 | `read_access` | Whether the account running `init` could actually open the file. |
 | `last_modified` | File modification time, UTC. |
 | `file_size` | Size in MB. |
-| `ref_period` | Reference period parsed from the file name, e.g. `INPA2017V3.sav` -> 2017-01-01. `NULL` when the name does not match the pattern. |
-| `version` | Version number parsed from the file name, e.g. `INPA2017V3.sav` -> 3. |
+| `ref_period` | Reference period parsed from the file name, e.g. `INPA2017V3.sav` -> 2017-01-01. Annual, monthly, and quarterly files use the first day of their period. `NULL` when the parser cannot extract a valid date. |
+| `version` | Version number parsed from a recognized file name, e.g. `INPA2017V3.sav` -> 3. When the suffix supplies the reference year or month (`VYYYYn` or `VYYYYMMn`), `n` is the version number. `NULL` for unversioned or unrecognized names. |
+| `filename_pattern_recognized` | `true` when the name matches a supported layout, even if its date is invalid. `false` when the layout is unrecognized, in which case both `ref_period` and `version` are `NULL`. `NULL` for rows that have yet to be evaluated. |
 | `bronze_path` | Path to the parquet file. `NULL` until ingested. |
 | `schema_hash` | Reserved, currently always `NULL`. |
 | `ingested_at` | When the file was converted to parquet. `NULL` until ingested. |

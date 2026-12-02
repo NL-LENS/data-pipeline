@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Sequence
 from datetime import UTC
+from datetime import date
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
@@ -15,6 +16,7 @@ from data_pipeline.metadata import extract_version
 from data_pipeline.metadata import filter_list
 from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
+from data_pipeline.schemas import SourceManifest
 
 
 @pytest.fixture
@@ -69,6 +71,7 @@ class TestCollectFileInfo:
         Path("data1/file_d.sas7bdat"),
         Path("data1/file_e.xlsx"),
         Path("data2/file_f.SAV"),
+        Path("data2/file_g.SaV"),
     ]
     paths_without_access: ClassVar = [Path("data1/file_c.sav")]
 
@@ -111,7 +114,9 @@ class TestCollectFileInfo:
             assert file.last_modified <= expected_time_bound, "Wrong access times"
 
         expected_metadata = [
-            (data_source_dir / x.parent, Path(x.name)) for x in self.path_list if x.suffix in RAW_DATA_FILE_TYPES
+            (data_source_dir / x.parent, Path(x.name))
+            for x in self.path_list
+            if x.suffix.lower() in RAW_DATA_FILE_TYPES
         ]
         assert len(file_metadata) == len(expected_metadata), "Incorrect number of files parsed."
 
@@ -126,7 +131,7 @@ class TestCollectFileInfo:
         expected_metadata = [
             (data_source_dir / x.parent, Path(x.name), x not in self.paths_without_access)
             for x in self.path_list
-            if x.suffix in RAW_DATA_FILE_TYPES
+            if x.suffix.lower() in RAW_DATA_FILE_TYPES
         ]
         parsed_metadata = [(f.source_path, f.source_filename, f.read_access) for f in file_metadata]
 
@@ -142,7 +147,16 @@ class TestCollectFileInfo:
         ("INPA2024TABV2.sav", datetime(2024, 1, 1, tzinfo=UTC)),
         ("INPA2024TABX.sav", None),  # no "V" in string -> current assumption on file names
         ("SOMEOTHERTAB2015LONGERSTRINGV5.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("SOMEBUSV20241.sav", None),  # intentionally NOT extracted: V before number.
+        ("SOMEBUSV421.sav", None),
+        ("GBAHUISHOUDENSBUS2014.sav", datetime(2014, 1, 1, tzinfo=UTC)),
+        ("VERDACHTEN2015.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+        ("NCOVORUG2007.SAV", datetime(2007, 1, 1, tzinfo=UTC)),
+        ("DATASET202401.sav", None),
+        ("DATASET1993-2008.sav", None),
+        ("GBAHUISHOUDENS2015BUSV1.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+        ("140328 VRLSRGPERSONENTAB 200501V1.sav", datetime(2005, 1, 1, tzinfo=UTC)),
+        ("111020 POLISIKOBUS 200602V1.sav", datetime(2006, 2, 1, tzinfo=UTC)),
+        ("140301 VRLSRGPERSONENTAB 200513V1.sav", None),
     ],
 )
 def test_extract_ref_period(test_input: str, expected: datetime | None):
@@ -161,9 +175,8 @@ def test_extract_ref_period(test_input: str, expected: datetime | None):
         ("INPA2024TABV2.sav", 2),
         ("INPA2024TABX.sav", None),
         ("SOMEOTHERTAB2015LONGERSTRINGTABV5.sav", 5),
-        # Unclear if the next one should be expected or not.
-        # Need to better understand CBS version naming.
-        ("SOMEBUSV20241.sav", 20241),
+        ("SOMEBUSV421.sav", None),
+        ("140328 VRLSRGPERSONENTAB 200501V1.sav", 1),
     ],
 )
 def test_extract_version(test_input: str, expected: int | None):
@@ -180,6 +193,64 @@ def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRe
         expected_name = "source_manifest"
         count = con.execute(f"SELECT COUNT(*) FROM {expected_name}").fetchone()[0]  # noqa: S608
         assert count == len(file_metadata), "Incorrect number of rows"
+
+
+def test_manifest_filename_pattern(db_file: Path, tmp_path: Path) -> None:
+    """Store the filename layout match independently of valid date or version values."""
+    expected = [
+        ("GBAHUISHOUDENSBUS2014.sav", True, date(2014, 1, 1), None),
+        ("VERDACHTEN2015.sav", True, date(2015, 1, 1), None),
+        ("NCOVORUG2007.SAV", True, date(2007, 1, 1), None),
+        ("INPATAB2015V3.sav", True, date(2015, 1, 1), 3),
+        ("INPATAB2025V2026091.sav", True, date(2025, 1, 1), 2026091),
+        ("inpatab2016v3.SaV", True, date(2016, 1, 1), 3),
+        ("SOMEBUSV2024.sav", False, None, None),
+        ("SOMEBUSV421.sav", False, None, None),
+        ("SPOLISLONGBAANTABV20241.sav", True, date(2024, 1, 1), 1),
+        ("ZELFSTANDIGENMNDBEDRAGBUSV20251.sav", True, date(2025, 1, 1), 1),
+        ("EBBCPB2012n.SAV", True, date(2012, 1, 1), None),
+        ("ebbNWLeiding2020n.SAV", True, date(2020, 1, 1), None),
+        ("131209 SECMBUS 2011V2.sav", True, date(2011, 1, 1), 2),
+        ("140930 EIGENDOMWOZTAB1995V1.sav", True, date(1995, 1, 1), 1),
+        ("090603_RIO_B8322_1995V1.SAV", True, date(1995, 1, 1), 1),
+        ("TVLQ22021_totaal_V2.sav", True, date(2021, 4, 1), 2),
+        ("DRT_BEID_20233V2.sav", True, date(2023, 7, 1), 2),
+        ("VNGrealisatie_LASD_161011_LifeEventsbestand_V1.SAV", False, None, None),
+        ("100901 KLEMS PS_C_Delfstoffenwinning_1993-2008V1.sav", False, None, None),
+        ("ENERGIESUBSIDIESWONINGEN2021-2025V1.sav", False, None, None),
+        ("VRLGBAOVERLIJDENTABV2026091.sav", True, date(2026, 9, 1), 1),
+        ("VRLGBAHUISHOUDENSBUSV2025121.sav", True, date(2025, 12, 1), 1),
+        ("VRLGBAOVERLIJDENTABV2026132.sav", True, None, 2),
+        ("SPOLIS200913V2.sav", True, None, 2),
+        ("lookup.sav", False, None, None),
+    ]
+    for filename, *_ in expected:
+        (tmp_path / filename).touch()
+
+    run_init(tmp_path, db_file)
+
+    with duckdb.connect(db_file, read_only=True) as con:
+        rows = con.sql(
+            "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
+        ).fetchall()
+    assert set(rows) == set(expected)
+
+
+def test_update_older_manifest(db_file: Path, file_metadata: Sequence[FileMetaRecord]) -> None:
+    """Read and update an existing manifest without prefilled filename flags."""
+    create_manifest(file_metadata, db_file)
+    with duckdb.connect(db_file) as con:
+        con.execute("ALTER TABLE source_manifest DROP COLUMN filename_pattern_recognized")
+
+    table = SourceManifest(db_file)
+    record = FileMetaRecord.from_table(file_metadata[0].key_attributes, table=table)
+    assert record.filename_pattern_recognized is None
+    record.bronze_path = Path("output.parquet")
+    table.update(record)
+
+    updated = FileMetaRecord.from_table(record.key_attributes, table=table)
+    assert updated.bronze_path == record.bronze_path
+    assert updated.filename_pattern_recognized is None
 
 
 @mock.patch("data_pipeline.metadata.collect_file_info")

@@ -1,9 +1,11 @@
+from collections.abc import Callable
 from datetime import UTC
 from datetime import date
 from datetime import datetime
 from datetime import time
 from datetime import timedelta
 from pathlib import Path
+from typing import ClassVar
 import duckdb
 import duckdb.sqltypes
 import numpy as np
@@ -122,9 +124,31 @@ class TestSilver(TestData):
     """Class for testing bronze->silver conversion."""
 
     bronze_ref_year: int = 2024
-    # AI-generated (Claude Opus 5.5): both tuples of markers
-    rinpersoon_markers: tuple[str, ...] = ("", "   ", "-", "ONBEKEND", "999999999")
-    alnum_id_markers: tuple[str, ...] = ("", "-", "99999999")
+
+    # AI-generated (Claude Opus 5.5): the declarations below describe the bronze data that
+    # create_bronze_data makes, so that test_convert_to_silver needs no column names of its own.
+    # Markers for missing values, by key column
+    key_missing_markers: ClassVar[dict[str, tuple[str, ...]]] = {
+        "RINPERSOON": ("", "   ", "-", "ONBEKEND", "999999999"),
+        "ALNUM_ID": ("", "-", "99999999"),
+    }
+    # DuckDB type of the key columns in silver
+    key_types: ClassVar[dict[str, str]] = {
+        "RINPERSOON": "BIGINT",
+        "RINPERSOONS": "ENUM('R', 'not_R')",
+        "ALNUM_ID": "VARCHAR",
+    }
+    # Attributes with non-numeric strings, which are kept as VARCHAR in NOTE
+    string_attributes: ClassVar[frozenset[str]] = frozenset({"ALNUM_ID", "TIME2"})
+    # Checks of the fraction of NULLs in NOTE attributes, given the missing values injected in bronze
+    note_null_frac_checks: ClassVar[dict[str, Callable[[float], bool]]] = {
+        "CONTINUOUS_ATTR1": lambda x: x > 0,
+        "CONTINUOUS_ATTR2": lambda x: x > 0,
+        "CONTINUOUS_ATTR3_NO_MISSING": lambda x: x == 0,
+        "ORDINAL_ATTR_AS_STR_W_EMPTY": lambda x: x > 0,
+        "ORDINAL_ATTR_AS_STR": lambda x: x == 0,
+        "NULL_COL": lambda x: x == 1,
+    }
 
     @pytest.fixture
     def input_paths(self, tmp_path: Path) -> dict[str, Path]:
@@ -178,18 +202,13 @@ class TestSilver(TestData):
         )
 
         # missing-key markers: rows are dropped only where the column is the primary key
-        data_dict["RINPERSOON"] = self.corrupt(
-            x=data_dict["RINPERSOON"],
-            inject=self.rinpersoon_markers,
-            size=int(0.02 * self.sample_size),
-            valid="RINPERSOON" not in config.bronze_primary_key_columns,
-        )
-        data_dict["ALNUM_ID"] = self.corrupt(
-            x=data_dict["ALNUM_ID"],
-            inject=self.alnum_id_markers,
-            size=int(0.02 * self.sample_size),
-            valid="ALNUM_ID" not in config.bronze_primary_key_columns,
-        )
+        for col, markers in self.key_missing_markers.items():
+            data_dict[col] = self.corrupt(
+                x=data_dict[col],
+                inject=list(markers),
+                size=int(0.02 * self.sample_size),
+                valid=col not in config.bronze_primary_key_columns,
+            )
 
         rinpersoons_valid = "RINPERSOONS" in config.bronze_primary_key_columns
         data_dict["RINPERSOONS"] = self.corrupt(
@@ -401,7 +420,8 @@ class TestSilver(TestData):
         ]
         table.insert_many(column_list)
 
-    # AI-edited (Claude Opus 5.5): expected_relations_type, RINPERSOON cast, and checks of string and missing values
+    # AI-edited (Claude Opus 5.5): expected_relations_type, checks of string and missing values, and column names
+    # taken from the config, silver_schema and the declarations of the bronze data
     @pytest.mark.usefixtures("metadata_db")
     def test_convert_to_silver(  # noqa: PLR0913, PLR0917
         self,
@@ -427,25 +447,29 @@ class TestSilver(TestData):
             config=config,
         )
 
-        silver_df = (
-            pl.read_parquet(input_paths["bronze_file"])
-            .filter(self.validity_mask == 1)
-            .with_columns(pl.col("RINPERSOON").cast(pl.Int64, strict=False))
-        )
+        rel = db_con.read_parquet(dest_path)
+        bronze_df = pl.read_parquet(input_paths["bronze_file"])
+        expected_df = bronze_df.filter(self.validity_mask == 1)
 
         if config.event_time_col:
-            silver_df = silver_df.with_columns(pl.col("TIME1").str.to_date().alias(silver_schema.TIME_COLUMN))
+            event_time = pl.col(config.event_time_col).str.to_date(config.event_time_col_fmt)
         else:
-            year_col = f"{self.bronze_ref_year}-{config.apply_event_time}"
-            silver_df = silver_df.with_columns(pl.lit(year_col).str.to_date().alias(silver_schema.TIME_COLUMN))
+            event_time = pl.lit(f"{self.bronze_ref_year}-{config.apply_event_time}").str.to_date()
+        expected_df = expected_df.with_columns(event_time.alias(silver_schema.TIME_COLUMN))
 
-        sort_keys = [*config.bronze_primary_key_columns, silver_schema.TIME_COLUMN]
-        silver_df = silver_df.sort(by=sort_keys)
-
-        rel = db_con.read_parquet(dest_path)
+        # cast the primary key columns to their types in silver, so that the rows sort as in silver
+        primary_key_dtype = rel.select(config.silver_primary_key_column).pl().dtypes[0]
+        if isinstance(primary_key_dtype, pl.Struct):
+            primary_key_dtypes = [field.dtype for field in primary_key_dtype.fields]
+        else:
+            primary_key_dtypes = [primary_key_dtype]
+        expected_df = expected_df.with_columns(
+            pl.col(col).cast(dtype)
+            for col, dtype in zip(config.bronze_primary_key_columns, primary_key_dtypes, strict=True)
+        ).sort(by=[*config.bronze_primary_key_columns, silver_schema.TIME_COLUMN])
 
         expected_columns = [
-            silver_schema.ENTITY_COLUMNS["person"],
+            config.silver_primary_key_column,
             silver_schema.EVENT_COLUMN,
             silver_schema.TIME_COLUMN,
             silver_schema.RELATION_COLUMN,
@@ -457,58 +481,55 @@ class TestSilver(TestData):
         col_types = [t.id for t in rel.types]
         assert col_types == expected_types, "Wrong column types"
 
-        if expected_relations_type == "struct":
+        if config.secondary_keys.entities is not None:
             fields, types = get_struct_fields_and_types(rel, silver_schema.RELATION_COLUMN)
-            assert fields == [silver_schema.ENTITY_COLUMNS["school"]], "Wrong relation fields"
-            assert types == ["VARCHAR"], "String secondary key should be VARCHAR"
+            expected_relation_fields = [
+                silver_schema.ENTITY_COLUMNS[entity.type_] for entity in config.secondary_keys.entities
+            ]
+            assert fields == expected_relation_fields, "Wrong relation fields"
+
+            # each relation field is one bronze column: composite secondary keys are not tested here
+            secondary_key_columns = config.bronze_secondary_key_columns
+            expected_relation_types = [self.key_types[col] for col in secondary_key_columns]
+            assert [str(t) for t in types] == expected_relation_types, "Wrong relation types"
 
             # missing secondary keys become NULL, and their rows are kept
-            n_null = rel.filter(f"{silver_schema.RELATION_COLUMN}.SCHOOL_ID IS NULL").shape[0]
-            n_markers = silver_df.filter(pl.col("ALNUM_ID").is_in(self.alnum_id_markers)).height
-            assert n_null == n_markers > 0, "Missing secondary keys should be NULL"
+            for field, col in zip(fields, secondary_key_columns, strict=True):
+                n_null = rel.filter(f"{silver_schema.RELATION_COLUMN}.{field} IS NULL").shape[0]
+                n_markers = expected_df.filter(pl.col(col).is_in(self.key_missing_markers[col])).height
+                assert n_null == n_markers > 0, f"Missing values of {col} should be NULL in {field}"
 
-        assert silver_df.shape[0] == rel.shape[0], "Wrong number of rows"
+        assert expected_df.shape[0] == rel.shape[0], "Wrong number of rows"
 
         pl.testing.assert_frame_equal(
-            silver_df.select(silver_schema.TIME_COLUMN), rel.select(silver_schema.TIME_COLUMN).pl()
+            expected_df.select(silver_schema.TIME_COLUMN), rel.select(silver_schema.TIME_COLUMN).pl()
         )
 
-        fields, types = get_struct_fields_and_types(rel, silver_schema.NOTE_COLUMN)
-        expected_fields = {
-            "CONTINUOUS_ATTR1",
-            "CONTINUOUS_ATTR2",
-            "CONTINUOUS_ATTR3_NO_MISSING",
-            "ORDINAL_ATTR_AS_STR",
-            "ORDINAL_ATTR_AS_STR_W_EMPTY",
-            "NULL_COL",
-            "CAT_ATTR1",
-            "CAT_ATTR2",
+        # all bronze columns that are not keys, dropped or the event time are NOTE attributes
+        non_note_columns = {
+            *config.bronze_primary_key_columns,
+            *config.bronze_secondary_key_columns,
+            *config.cols_to_drop,
         }
-        if len(config.cols_to_drop) == 0:
-            expected_fields.update(["IRRELEVANT_ID", "TIME2"])
-        key_columns = config.bronze_primary_key_columns + config.bronze_secondary_key_columns
-        if "ALNUM_ID" not in key_columns:
-            expected_fields.add("ALNUM_ID")
+        if config.event_time_col:
+            non_note_columns.add(config.event_time_col)
+        expected_fields = set(bronze_df.columns) - non_note_columns
 
+        fields, types = get_struct_fields_and_types(rel, silver_schema.NOTE_COLUMN)
         assert expected_fields == set(fields), "Note has incorrect fields."
 
         # non-numeric string attributes are kept as VARCHAR
         note_types = dict(zip(fields, types, strict=True))
-        for col in {"ALNUM_ID", "TIME2"} & expected_fields:
+        for col in self.string_attributes & expected_fields:
             assert note_types[col] == "VARCHAR", f"String attribute {col} should be VARCHAR"
 
-        continuous_cols_missing_frac = {
-            "CONTINUOUS_ATTR1": lambda x: x > 0,
-            "CONTINUOUS_ATTR2": lambda x: x > 0,
-            "CONTINUOUS_ATTR3_NO_MISSING": lambda x: x == 0,
-            "ORDINAL_ATTR_AS_STR_W_EMPTY": lambda x: x > 0,
-            "ORDINAL_ATTR_AS_STR": lambda x: x == 0,
-            "NULL_COL": lambda x: x == 1,
-        }
-
-        for col, comparison_func in continuous_cols_missing_frac.items():
+        for col, comparison_func in self.note_null_frac_checks.items():
+            if col not in expected_fields:
+                continue
             avg_null = (
-                rel.select(f"CASE WHEN NOTE.{col} IS NULL THEN 1 ELSE 0 END AS X").aggregate("mean(X)").fetchall()[0][0]
+                rel.select(f"CASE WHEN {silver_schema.NOTE_COLUMN}.{col} IS NULL THEN 1 ELSE 0 END AS X")
+                .aggregate("mean(X)")
+                .fetchall()[0][0]
             )
             assert comparison_func(avg_null), f"Missing values incorrectly coded for {col}"
             assert note_types[col] == "DOUBLE", f"Continuous attribute {col} should be DOUBLE"

@@ -331,7 +331,8 @@ class ColumnConfig:
 class TestNoteColumns(TestData):
     """Test the classification and cleaning of NOTE attributes."""
 
-    # AI-edited (Claude Opus 5.5): renamed types, support for string columns, and use of make_column_meta
+    # AI-edited (Claude Opus 5.5): renamed types, support for string columns, use of make_column_meta, and no None
+    # categories
     def generate_input_data(
         self, con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]
     ) -> tuple[duckdb.DuckDBPyRelation, list[SavColumnMeta]]:
@@ -340,10 +341,11 @@ class TestNoteColumns(TestData):
         metadata = []
         for col, config in input_dict.items():
             if config.attribute_type == ColumnType.CATEGORICAL:
-                if config.value_label_keys is None:
-                    msg = "For categorical columns, value_label_keys are necessary"
+                if config.value_label_keys is None or None in config.value_label_keys:
+                    msg = "For categorical columns, value_label_keys are necessary, and cannot be None"
                     raise RuntimeError(msg)
-                data_dict[col] = self.make_categorical(config.value_label_keys)
+                # filtering on None, which is never there, tells mypy that the categories are not None
+                data_dict[col] = self.make_categorical([key for key in config.value_label_keys if key is not None])
 
             elif config.attribute_type in {ColumnType.CONTINUOUS, ColumnType.STRING}:
                 assert config.generation_func is not None

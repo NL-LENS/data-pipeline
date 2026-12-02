@@ -159,7 +159,7 @@ class TestSilver(TestData):
             "bronze_file": tmp_path / "bronze.parquet",
         }
 
-    # AI-edited (Claude Opus 5.5): ALNUM_ID column, and markers for missing keys
+    # AI-edited (Claude Opus 5.5): ALNUM_ID column, markers for missing keys, and the type of validity_mask
     def create_bronze_data(self, input_paths: dict[str, Path], config: SilverConfig) -> None:
         """Bronze data used is input for silver.
 
@@ -171,7 +171,7 @@ class TestSilver(TestData):
             Silver config with information whether the user defines a event time
             column or whether it's taken from the bronze data.
         """
-        self.validity_mask = np.bool(np.ones(self.sample_size))
+        self.validity_mask = np.ones(self.sample_size, dtype=bool)
 
         """Create .parquet of bronze."""
         data_dict = {

@@ -384,7 +384,8 @@ def clean_note_columns(
     return rel, report.column_types
 
 
-# AI-edited (Claude Opus 5.5): metadata and missing values of the keys and NOTE attributes, and the docstring
+# AI-edited (Claude Opus 5.5): metadata and missing values of the keys and NOTE attributes, event_note_types as
+# strings, and the docstring
 def convert_to_silver(
     source_manifest: SourceManifest, source_path: Path, source_filename: Path, dest_path: Path, config: SilverConfig
 ) -> SilverMetaRecord:
@@ -541,7 +542,7 @@ def convert_to_silver(
         bronze_event_time_col=config.event_time_col if config.has_event_col else config.apply_event_time,  # type: ignore[arg-type]
         bronze_cols_dropped=config.cols_to_drop,
         last_modified=datetime.now(UTC),
-        event_note_types=cols_to_attr_type,
+        event_note_types={col: str(attr_type) for col, attr_type in cols_to_attr_type.items()},
     )
 
 

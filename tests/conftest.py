@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from collections.abc import Sequence
 from pathlib import Path
 import duckdb
 import numpy as np
@@ -63,7 +64,8 @@ class TestData:
         ids = [f"{a}{b}{x:06d}" for (a, b), x in zip(letters, numbers, strict=True)]
         return np.array(ids)
 
-    def make_categorical(self, categories: list[str | int], probs: list[float] | None = None) -> np.ndarray:
+    # AI-edited (Claude Opus 5.5): type of categories, which may be floats, as numeric value labels are
+    def make_categorical(self, categories: Sequence[str | float | int], probs: list[float] | None = None) -> np.ndarray:
         """Make a categorical array.
 
         Each category is guaranteed to be sampled at least once.

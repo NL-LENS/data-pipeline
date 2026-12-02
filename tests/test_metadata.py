@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Sequence
 from datetime import UTC
+from datetime import date
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
@@ -145,7 +146,16 @@ class TestCollectFileInfo:
         ("INPA2024TABV2.sav", datetime(2024, 1, 1, tzinfo=UTC)),
         ("INPA2024TABX.sav", None),  # no "V" in string -> current assumption on file names
         ("SOMEOTHERTAB2015LONGERSTRINGV5.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("SOMEBUSV20241.sav", None),  # intentionally NOT extracted: V before number.
+        ("SOMEBUSV20241.sav", None),
+        ("GBAHUISHOUDENSBUS2014.sav", datetime(2014, 1, 1, tzinfo=UTC)),
+        ("VERDACHTEN2015.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+        ("NCOVORUG2007.SAV", datetime(2007, 1, 1, tzinfo=UTC)),
+        ("DATASET202401.sav", None),
+        ("DATASET1993-2008.sav", None),
+        ("GBAHUISHOUDENS2015BUSV1.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+        ("140328 VRLSRGPERSONENTAB 200501V1.sav", datetime(2005, 1, 1, tzinfo=UTC)),
+        ("111020 POLISIKOBUS 200602V1.sav", datetime(2006, 2, 1, tzinfo=UTC)),
+        ("140301 VRLSRGPERSONENTAB 200513V1.sav", None),
     ],
 )
 def test_extract_ref_period(test_input: str, expected: datetime | None):
@@ -164,9 +174,8 @@ def test_extract_ref_period(test_input: str, expected: datetime | None):
         ("INPA2024TABV2.sav", 2),
         ("INPA2024TABX.sav", None),
         ("SOMEOTHERTAB2015LONGERSTRINGTABV5.sav", 5),
-        # Unclear if the next one should be expected or not.
-        # Need to better understand CBS version naming.
-        ("SOMEBUSV20241.sav", 20241),
+        ("SOMEBUSV20241.sav", None),
+        ("140328 VRLSRGPERSONENTAB 200501V1.sav", 1),
     ],
 )
 def test_extract_version(test_input: str, expected: int | None):
@@ -183,6 +192,38 @@ def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRe
         expected_name = "source_manifest"
         count = con.execute(f"SELECT COUNT(*) FROM {expected_name}").fetchone()[0]  # noqa: S608
         assert count == len(file_metadata), "Incorrect number of rows"
+
+
+def test_manifest_filename_pattern(db_file: Path, tmp_path: Path) -> None:
+    """Store the filename layout match independently of valid date or version values."""
+    expected = [
+        ("GBAHUISHOUDENSBUS2014.sav", True, date(2014, 1, 1), None),
+        ("VERDACHTEN2015.sav", True, date(2015, 1, 1), None),
+        ("NCOVORUG2007.SAV", True, date(2007, 1, 1), None),
+        ("INPATAB2015V3.sav", True, date(2015, 1, 1), 3),
+        ("INPATAB2025V2026091.sav", True, date(2025, 1, 1), 2026091),
+        ("inpatab2016v3.SaV", True, date(2016, 1, 1), 3),
+        ("SOMEBUSV2024.sav", False, None, None),
+        ("SOMEBUSV20241.sav", False, None, None),
+        ("131209 SECMBUS 2011V2.sav", True, date(2011, 1, 1), 2),
+        ("100901 KLEMS PS_C_Delfstoffenwinning_1993-2008V1.sav", False, None, None),
+        ("ENERGIESUBSIDIESWONINGEN2021-2025V1.sav", False, None, None),
+        ("VRLGBAOVERLIJDENTABV2026091.sav", True, date(2026, 9, 1), 1),
+        ("VRLGBAHUISHOUDENSBUSV2025121.sav", True, date(2025, 12, 1), 1),
+        ("VRLGBAOVERLIJDENTABV2026132.sav", True, None, 2),
+        ("SPOLIS200913V2.sav", True, None, 2),
+        ("lookup.sav", False, None, None),
+    ]
+    for filename, *_ in expected:
+        (tmp_path / filename).touch()
+
+    run_init(tmp_path, db_file)
+
+    with duckdb.connect(db_file, read_only=True) as con:
+        rows = con.sql(
+            "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
+        ).fetchall()
+    assert set(rows) == set(expected)
 
 
 @mock.patch("data_pipeline.metadata.collect_file_info")

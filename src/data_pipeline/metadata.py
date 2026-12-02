@@ -4,11 +4,9 @@ The module assumes that all raw data are in one root directory.
 
 Notes
 -----
-The functions `extract_ref_period` and `extract_version`
-are closely linked: intended usage is that, from the same
-input string, they extract a reference year (if present),
-and a version number (if present). See the respective
-examples and tests, for details.
+`parse_filename` extracts the reference period, version, and layout match
+together. `extract_ref_period` and `extract_version` provide access to the
+individual values.
 """
 
 import logging
@@ -24,80 +22,81 @@ from data_pipeline.utils import filter_list
 RAW_DATA_FILE_TYPES = [".sav"]
 
 # AI NOTE: regex built and updated by LLM.
+# Patterns are tried in order against the whole filename stem.
+FILENAME_PATTERNS = {
+    # 131209 SECMBUS 2011V2.sav (annual) or 140328 VRLSRGPERSONENTAB 200501V1.sav (monthly).
+    "release_date_prefix": re.compile(
+        r"\d{6}\s+\D+\s+(?P<year>\d{4})(?P<month>\d{2})?V(?P<version>\d+)", re.IGNORECASE
+    ),
+    # INPA2024TABV2.sav (annual) or SPOLIS200905V12.sav (monthly).
+    "period_before_version": re.compile(
+        r"(?!\d{6}\s)"  # Release-date prefixes have their own rule.
+        r"(?!.*\d{4}\s*-\s*\d{4})"  # A year range does not give a single reference period.
+        r"(?:[A-Z][^.]*?)?(?<!\d)(?P<year>\d{4})(?P<month>\d{2})?[^.]*?V(?P<version>\d+)",
+        re.IGNORECASE,
+    ),
+    # VRLGBAOVERLIJDENTABV2026091.sav (September 2026, revision 1).
+    "period_in_version": re.compile(r"[A-Z][^.]*V(?P<year>\d{4})(?P<month>\d{2})(?P<version>\d)", re.IGNORECASE),
+    # VERDACHTEN2015.sav (annual, without a version suffix).
+    "unversioned_annual": re.compile(r"[A-Z](?:[A-Z0-9_-]*[A-Z])?(?<!V)(?P<year>\d{4})", re.IGNORECASE),
+}
+
+
+def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
+    """Return the reference period, version, and whether a filename pattern matched.
+
+    Standard versioned names contain a four-digit year, an optional two-digit
+    month, and optional intervening text before the `V` and its version digits.
+    For names with a six-digit release date prefix, use the period after the
+    dataset name. A `VYYYYMMn` suffix supplies the reference month and
+    single-digit revision when no period appears before the suffix.
+    An unversioned dataset code ending in a letter followed directly by four
+    year digits has an annual reference period.
+
+    Reference periods are represented as midnight UTC on the first day of
+    the month, or January 1 for annual files. Months must be `01` through `12`.
+    A recognized layout with an invalid date returns `None` for the period.
+    Without a matching layout, both values are `None` and the flag is `False`.
+
+    Examples
+    --------
+    >>> period, version, recognized = parse_filename("INPA2024TABV2.sav")
+    >>> period.isoformat(), version, recognized
+    ('2024-01-01T00:00:00+00:00', 2, True)
+    >>> period, version, recognized = parse_filename("VRLGBAOVERLIJDENTABV2026091.sav")
+    >>> period.isoformat(), version, recognized
+    ('2026-09-01T00:00:00+00:00', 1, True)
+    >>> parse_filename("SOMEBUSV20241.sav")
+    (None, None, False)
+    """
+    stem = Path(filename).stem
+    for pattern in FILENAME_PATTERNS.values():
+        match = pattern.fullmatch(stem)
+        if match is None:
+            continue
+
+        fields = match.groupdict()
+        version_digits = fields.get("version")
+        version = int(version_digits) if version_digits else None
+        year, month = int(match["year"]), int(fields.get("month") or 1)
+        try:
+            ref_period = datetime(year, month, 1, tzinfo=UTC)
+        except ValueError:
+            ref_period = None
+        return ref_period, version, True
+    return None, None, False
 
 
 def extract_ref_period(x: str) -> datetime | None:
-    """Extract reference period from filename string.
-
-    Arguments
-    ---------
-    x: A string, referring to a file name, including file ending.
-
-    Returns
-    -------
-    A datetime object or None.
-
-    Details
-    -------
-    A valid filename ends, before its extension, with a
-    4-digit year, optionally followed by a 2-digit month
-    between 01 and 12, optionally followed by other non-dot characters,
-    then a version marker `V`, and one or more digits.
-
-    For valid substrings, the reference period is coded
-    as the start day year-month combination.
-    For invalid substrings, None is returned.
-
-    Examples
-    --------
-    >>> extract_ref_period("INPA2024TABV2.sav")
-    >>> 2024
-    >>> extract_version("INPATAB2024X.sav")
-    >>> None # not followed by `V`
-    >>> extract_version("SOMEBUSV20241.sav")
-    >>> None # not followed by `V`
-    """
-    match = re.search(r"(\d{4})(\d{2})?[^.]*?V\d+(?:\.[^.]+)?$", x)
-    first_month = 1
-    last_month = 12
-    if not match:
-        return None
-    year = int(match.group(1))
-    month_str = match.group(2)
-    if month_str is None:
-        return datetime(year, 1, 1, tzinfo=UTC)
-    month = int(month_str)
-    if month < first_month or month > last_month:
-        return None
-    return datetime(year, month, 1, tzinfo=UTC)
+    """Return the reference period parsed from a source filename."""
+    ref_period, _, _ = parse_filename(x)
+    return ref_period
 
 
 def extract_version(x: str) -> int | None:
-    """Extract version from filename string.
-
-    Arguments
-    ---------
-    x: A string, referring to a file name, including file ending.
-
-    Details
-    -------
-    This matches any numbers following a `V`, so also things like
-    "V20241". It is unclear if this is intended behavior or not; depends
-    on CBS naming conventions.
-
-    Examples
-    --------
-    >>> extract_version("INPA2024TABV2.sav")
-    >>> 2
-    >>> extract_version("INPATAB2024X.sav")
-    >>> None # No "V" followed by digit
-    >>> extract_version("SOMEBUSV20241.sav")
-    >>> 20241 # entire number after "V"
-    """
-    match = re.search(r"V(\d+)(?:\.[^.]+)?$", x)
-    if not match:
-        return None
-    return int(match.group(1))
+    """Return the version parsed from a source filename."""
+    _, version, _ = parse_filename(x)
+    return version
 
 
 def collect_file_info(root_dir: Path | str, exclude_dir: list | None = None) -> Sequence[FileMetaRecord]:
@@ -129,12 +128,14 @@ def collect_file_info(root_dir: Path | str, exclude_dir: list | None = None) -> 
         for file in files:
             full_path = root / file
             last_modified, file_size_mb = get_file_stats(full_path)
+            ref_period, version, pattern_recognized = parse_filename(file)
 
             record = FileMetaRecord(
                 source_filename=Path(file),
                 source_path=root,
-                ref_period=extract_ref_period(file),
-                version=extract_version(file),
+                ref_period=ref_period,
+                version=version,
+                filename_pattern_recognized=pattern_recognized,
                 read_access=check_read_access(full_path),
                 last_modified=last_modified,
                 file_size=file_size_mb,

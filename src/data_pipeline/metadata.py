@@ -21,7 +21,7 @@ from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.utils import filter_list
 
-RAW_DATA_FILE_TYPES = [".sav", ".SAV"]
+RAW_DATA_FILE_TYPES = [".sav"]
 
 # AI NOTE: regex built and updated by LLM.
 
@@ -124,7 +124,7 @@ def collect_file_info(root_dir: Path | str, exclude_dir: list | None = None) -> 
         if exclude_dir is not None:
             dirs[:] = filter_list(dirs, exclude_dir)
 
-        files[:] = [f for f in files if Path(f).suffix in RAW_DATA_FILE_TYPES]
+        files[:] = [f for f in files if Path(f).suffix.lower() in RAW_DATA_FILE_TYPES]
 
         for file in files:
             full_path = root / file

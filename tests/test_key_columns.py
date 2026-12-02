@@ -5,13 +5,12 @@ import duckdb
 import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
-from data_pipeline.missing_keys import KeyColumnProfile
-from data_pipeline.missing_keys import MissingKeyDetector
-from data_pipeline.missing_keys import MissingKeyReport
+from data_pipeline.key_columns import KeyColumnCleaner
+from data_pipeline.key_columns import KeyColumnProfile
+from data_pipeline.key_columns import MissingKeyReport
 from data_pipeline.silver import MAX_FRAC_DROP_MISSING_KEYS
 from data_pipeline.silver import SilverConfig
-from data_pipeline.silver import cast_identifier_columns
-from data_pipeline.silver import drop_missing_keys
+from data_pipeline.silver import clean_key_columns
 from .conftest import make_column_meta
 
 DIGIT_IDS = [f"{i:09d}" for i in range(1, 21)]
@@ -39,8 +38,8 @@ def column_type(rel: duckdb.DuckDBPyRelation, column: str) -> str:
     return str(rel.types[rel.columns.index(column)])
 
 
-class TestMissingKeyDetector:
-    """Class for testing the detection and removal of missing key values."""
+class TestKeyColumnCleaner:
+    """Class for testing the cleaning of key columns: the removal of missing values, and the types."""
 
     @pytest.mark.parametrize(
         ("values", "value_labels", "expected_missing", "expected_type"),
@@ -81,16 +80,14 @@ class TestMissingKeyDetector:
         rel = make_key_relation(db_con, {"KEY": values})
         col_meta = [make_column_meta("KEY", value_labels)]
 
-        result, report = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
+        result, report = KeyColumnCleaner(rel, col_meta, ["KEY"]).run()
 
         n_expected = sum(n for _, n in expected_missing)
         assert report.n_rows == len(values)
         assert report.n_rows_dropped == n_expected
         assert report.top_missing_values["KEY"] == expected_missing, "Wrong missing values reported"
         assert result.shape[0] == len(values) - n_expected, "Rows with a missing key should be dropped"
-
-        cast = cast_identifier_columns(result, col_meta)
-        assert column_type(cast, "KEY") == expected_type, "The key should get the type of its valid values"
+        assert column_type(result, "KEY") == expected_type, "The key should get the type of its valid values"
 
     @pytest.mark.parametrize(
         ("values", "value_labels", "expected_type"),
@@ -98,9 +95,12 @@ class TestMissingKeyDetector:
             ([*NUMERIC_IDS, 100000.0, 9999.0], None, "BIGINT"),
             ([*(f"{i:03d}" for i in range(1, 21)), "999"], None, "BIGINT"),
             (["ABC", "DEF", "GHI", "JKL"], None, "VARCHAR"),
+            ([f"{i}.5" for i in range(1, 21)], None, "VARCHAR"),
+            ([" -7 ", "+8", *DIGIT_IDS], None, "BIGINT"),
             ([*DIGIT_IDS, "AA", "BB", "CC", "DD", "EE"], None, "VARCHAR"),
             (["R", "B", "R"], {"R": "person", "B": "company"}, "ENUM('B', 'R')"),
             (["1", "2", "-", "1"], {"1": "a", "2": "b", "-": "unknown"}, "ENUM('-', '1', '2')"),
+            (["'s-Gravenhage", "Utrecht"], {"'s-Gravenhage": "a", "Utrecht": "b"}, "ENUM('''s-Gravenhage', 'Utrecht')"),
             # labels are categories, even if some values have no label
             ([*CODES, "0021"], dict.fromkeys(CODES, "name"), "BIGINT"),
             ([*NUMERIC_IDS, 21.0], dict.fromkeys(range(1, 21), "name"), "BIGINT"),
@@ -112,9 +112,12 @@ class TestMissingKeyDetector:
             "nines_shorter_than_ids",
             "too_few_nines",
             "letter_codes",
+            "decimal_strings",
+            "signed_integers_with_spaces",
             "many_codes_without_digits",
             "categorical",
             "labelled_category_without_letters",
+            "categorical_with_quote",
             "labelled_codes_and_undeclared_code",
             "numeric_labelled_codes_and_undeclared_code",
             "category_and_undeclared_code",
@@ -128,11 +131,11 @@ class TestMissingKeyDetector:
         rel = make_key_relation(db_con, {"KEY": values})
         col_meta = [make_column_meta("KEY", value_labels)]
 
-        result, report = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
+        result, report = KeyColumnCleaner(rel, col_meta, ["KEY"]).run()
 
         assert not report.has_missing, f"No value should be missing: {report.top_missing_values}"
         assert result.shape[0] == len(values)
-        assert column_type(cast_identifier_columns(result, col_meta), "KEY") == expected_type
+        assert column_type(result, "KEY") == expected_type
 
     def test_composite_and_secondary_keys(self, db_con: DuckDBPyConnection):
         """Test that a missing part of a composite key drops the row, and a missing secondary key becomes NULL."""
@@ -150,9 +153,10 @@ class TestMissingKeyDetector:
             make_column_meta("SEC", None),
         ]
 
-        result, report = MissingKeyDetector(rel, col_meta, ["K1", "K2"]).run()
+        result, report = KeyColumnCleaner(rel, col_meta, ["K1", "K2"]).run()
 
-        assert result.order("K1").fetchall() == [("000000001", "R", "AB000001"), ("000000004", "R", None)]
+        # K1 is cast to BIGINT, K2 to an ENUM and SEC is kept as VARCHAR
+        assert result.order("K1").fetchall() == [(1, "R", "AB000001"), (4, "R", None)]
         assert report.n_rows_dropped == 2  # noqa: PLR2004
         assert report.n_missing == {"K1": 1, "K2": 1, "SEC": 1}
 
@@ -163,19 +167,29 @@ class TestMissingKeyDetector:
         # fewer labels than distinct codes, so that the key is not categorical
         col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", dict.fromkeys(CODES[:-1], "name"))]
 
-        result, report = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
+        result, report = KeyColumnCleaner(rel, col_meta, ["KEY"]).run()
 
         assert not report.has_missing, f"No value should be missing: {report.top_missing_values}"
-        assert result.order("KEY").select("SEC").fetchall() == [(code,) for code in codes]
+        assert result.order("KEY").select("SEC").fetchall() == [(int(code),) for code in codes]
 
     def test_enum_key_without_null_member(self, db_con: DuckDBPyConnection):
         """Test that a categorical secondary key with missing values does not get a 'None' member."""
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS, "SEC": [*(["R", "B"] * 9), "R", ""]})
         col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", {"R": "entity1", "B": "entity2"})]
 
-        result, _ = MissingKeyDetector(rel, col_meta, ["KEY"]).run()
+        result, _ = KeyColumnCleaner(rel, col_meta, ["KEY"]).run()
 
-        assert column_type(cast_identifier_columns(result, col_meta), "SEC") == "ENUM('B', 'R')"
+        assert column_type(result, "SEC") == "ENUM('B', 'R')"
+
+    def test_all_missing_labelled_key_is_not_categorical(self, db_con: DuckDBPyConnection):
+        """Test that a labelled secondary key whose values are all missing is not cast to an ENUM without members."""
+        rel = make_key_relation(db_con, {"KEY": DIGIT_IDS, "SEC": [""] * len(DIGIT_IDS)})
+        col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", {"R": "person"})]
+
+        result, _ = KeyColumnCleaner(rel, col_meta, ["KEY"]).run()
+
+        assert result.select("SEC").fetchall() == [(None,)] * len(DIGIT_IDS)
+        assert column_type(result, "SEC") == "BIGINT"
 
     def test_report_summary(self):
         """Test the summary of the report."""
@@ -215,21 +229,21 @@ class TestMissingKeyDetector:
         profile = KeyColumnProfile(make_column_meta("KEY", value_labels), "VARCHAR", n_unlabelled=n_unlabelled)
         assert profile.labels_are_missing == expected
 
-    def test_drop_missing_keys_logs_report(self, db_con: DuckDBPyConnection, caplog: pytest.LogCaptureFixture):
+    def test_clean_key_columns_logs_report(self, db_con: DuckDBPyConnection, caplog: pytest.LogCaptureFixture):
         """Test that dropped rows are reported in the log."""
         rel = make_key_relation(db_con, {"KEY": [*DIGIT_IDS, "", ""]})
         col_meta = [make_column_meta("KEY", None)]
 
         with caplog.at_level(logging.WARNING, logger="data_pipeline.silver"):
-            result = drop_missing_keys(rel, MISSING_KEY_CONFIG, col_meta)
+            result = clean_key_columns(rel, MISSING_KEY_CONFIG, col_meta)
 
         assert result.shape[0] == len(DIGIT_IDS)
         assert "KEY (rows dropped), 2 missing: '' (2)" in caplog.text
 
-    def test_drop_missing_keys_raises_above_max_frac(self, db_con: DuckDBPyConnection):
+    def test_clean_key_columns_raises_above_max_frac(self, db_con: DuckDBPyConnection):
         """Test that dropping too many rows raises an error."""
         n_missing = math.ceil(len(DIGIT_IDS) * (MAX_FRAC_DROP_MISSING_KEYS)) + 2
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS + [""] * n_missing})
 
         with pytest.raises(RuntimeError, match="missing primary key"):
-            drop_missing_keys(rel, MISSING_KEY_CONFIG, [make_column_meta("KEY", None)])
+            clean_key_columns(rel, MISSING_KEY_CONFIG, [make_column_meta("KEY", None)])

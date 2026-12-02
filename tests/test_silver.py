@@ -23,7 +23,7 @@ from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import SilverConfig
-from data_pipeline.silver import cast_identifier_columns
+from data_pipeline.silver import clean_key_columns
 from data_pipeline.silver import cleanse_continuous
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
@@ -559,11 +559,12 @@ def test_cleanse_continuous_keeps_large_integers(
     assert [row[0] for row in result.fetchall()] == expected, "Values changed"
 
 
-def test_cast_identifier_columns_rejects_temporal_key(db_con: DuckDBPyConnection):
+def test_clean_key_columns_rejects_temporal_key(db_con: DuckDBPyConnection):
     """A date key raises an error, rather than being left out of the result."""
     rel = db_con.sql("SELECT DATE '2000-01-01' AS DATE_KEY, 1 AS ATTR")
+    config = SilverConfig(primary_key={"person": "DATE_KEY"}, event_name="event", apply_event_time="01-01")
     with pytest.raises(RuntimeError, match="DATE_KEY"):
-        cast_identifier_columns(rel, [make_column_meta("DATE_KEY", None)])
+        clean_key_columns(rel, config, [make_column_meta("DATE_KEY", None)])
 
 
 class TestTemporalAttributes(TestData):

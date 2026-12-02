@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in silver. They are detected automatically and kept as `VARCHAR`; keys with integer values
   are still cast to `BIGINT`, and short categorical keys to `ENUM`.
 - Rows with a missing primary key are dropped in silver, and missing secondary keys are set
-  to NULL. `MissingKeyDetector` finds NULL and NaN, blank or punctuation-only strings,
+  to NULL. `KeyColumnCleaner` finds NULL and NaN, blank or punctuation-only strings,
   words without digits in numbered keys (such as `"ONBEKEND"`), all-nines placeholder codes
   (such as `999999999`), and labelled values if the key has few value labels: at most one for
   every 10 distinct unlabelled values (`MAX_FRAC_MISSING_LABELS`). With more labels, as for
@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   20% of the rows would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`).
 
 ### Removed
+- `cast_identifier_columns` is removed: `clean_key_columns`, which drops the rows with a missing
+  primary key, also casts the key columns to `BIGINT`, `ENUM` or `VARCHAR`. `KeyColumnCleaner`
+  decides their types in the same query over their distinct values in which it lists their
+  missing values, with the rule in `ColumnStats.classify`, instead of classifying them in
+  separate queries over all rows.
+  `ColumnClassifier` is now only used for NOTE attributes, and `INTEGER_PATTERN` has moved to
+  `data_pipeline.key_columns`.
 
 ### Changed
 - `AttributeClassifier` is renamed to `ColumnClassifier`, and `NoteAttributeType` to `ColumnType`,
@@ -39,17 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Numeric columns with value labels that contain only NaN and NULL values are now
   continuous; before, they were classified as categorical.
 - `ColumnClassifier`, `ColumnType` and the constants `N_SIGMA` and `APPROX_SD` have moved from
-  `data_pipeline.silver` to the new module `data_pipeline.column_classifier`. The detection of
-  missing keys is in the new module `data_pipeline.missing_keys`.
-- `cast_identifier_columns` takes the metadata of the key columns, instead of the config,
-  the design lookup and the metadata table.
+  `data_pipeline.silver` to the new module `data_pipeline.column_classifier`. The cleaning of
+  key columns, with the detection of missing keys, is in the new module `data_pipeline.key_columns`.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
 
 ### Fixed
 - `ColumnClassifier` no longer fails with a `TypeError` on a relation without rows.
 - Integer keys with blank strings no longer fail to cast to `BIGINT`: the blanks are missing values.
-- Categorical keys with NULL values no longer get a `'None'` member in their `ENUM`.
+- Categorical keys with NULL values no longer get a `'None'` member in their `ENUM`, and a
+  labelled key whose values are all missing is not categorical, since an `ENUM` needs a member.
+- Members of categorical keys with a quote, such as `'s-Gravenhage`, are escaped in their `ENUM`.
 - Continuous NOTE attributes are cast to `DOUBLE` instead of `FLOAT`, which changed integers
   above 2^24 (16,777,216), such as the date `20150131` to `20150132`, and merged distinct
   identifiers. Existing silver files with such values need to be rebuilt from bronze.

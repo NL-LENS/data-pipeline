@@ -16,7 +16,7 @@ import pytest
 from _duckdb import DuckDBPyConnection
 from data_pipeline import silver_schema
 from data_pipeline.bronze import ingest_source
-from data_pipeline.column_classifier import ColumnType
+from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
@@ -24,7 +24,7 @@ from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import SilverConfig
 from data_pipeline.silver import clean_key_columns
-from data_pipeline.silver import cleanse_continuous
+from data_pipeline.silver import clean_note_columns
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
 from .conftest import TestData
@@ -543,7 +543,8 @@ class TestSilver(TestData):
     ],
     ids=["numeric_string", "numeric_with_value_labels"],
 )
-def test_cleanse_continuous_keeps_large_integers(
+# AI-edited (Claude Opus 5.5): calls clean_note_columns instead of the removed cleanse_continuous
+def test_clean_note_columns_keeps_large_integers(
     db_con: DuckDBPyConnection,
     dtype: type[pl.DataType],
     value_labels: dict[str, str] | None,
@@ -552,8 +553,9 @@ def test_cleanse_continuous_keeps_large_integers(
     """Integers above 2**24, which 32-bit floats round, keep their exact value."""
     values = pl.Series("ATTR", [20150131, 100000001, 100000002, 100000003]).cast(dtype)
     rel = db_con.from_arrow(values.to_frame().to_arrow())
+    config = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01")
 
-    result = cleanse_continuous(rel, [make_column_meta("ATTR", value_labels)])
+    result, _ = clean_note_columns(rel, rel, config, [make_column_meta("ATTR", value_labels)])
 
     assert result.types == ["DOUBLE"], "Continuous attribute should be DOUBLE"
     assert [row[0] for row in result.fetchall()] == expected, "Values changed"

@@ -11,10 +11,11 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
-from data_pipeline.column_classifier import ColumnClassifier
-from data_pipeline.column_classifier import ColumnType
-from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
-from data_pipeline.key_columns import KeyColumnCleaner
+from data_pipeline.column_cleaner import KEY_POLICY
+from data_pipeline.column_cleaner import NOTE_POLICY
+from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
+from data_pipeline.column_cleaner import ColumnCleaner
+from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -35,7 +36,7 @@ MAX_FRAC_DROP_MISSING_KEYS = 0.2
 """Largest fraction of rows that :py:func:`clean_key_columns` may drop for a missing primary key.
 
 A larger fraction suggests that the configuration names the wrong key columns, or that
-:py:class:`~data_pipeline.key_columns.KeyColumnCleaner` takes valid values for missing ones.
+:py:class:`~data_pipeline.column_cleaner.ColumnCleaner` takes valid values for missing ones.
 """
 
 
@@ -61,7 +62,7 @@ class Filter:
         return cls(column, value)
 
 
-# AI-edited (Claude Opus 5.5): types of the primary and secondary keys in the docstring
+# AI-edited (Claude Opus 5.5): types of the primary and secondary keys in the docstring, and detect_missing_cols
 class SilverConfig:
     """Config for silver processing.
 
@@ -74,7 +75,7 @@ class SilverConfig:
         The bronze columns are cast to 64-bit integer, to ENUM for short
         categorical columns such as RINPERSOONS, or kept as VARCHAR for
         string columns such as alphanumeric identifiers.
-        See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
+        See :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`.
     event_name
         The name of the event.
     filter_col
@@ -109,6 +110,13 @@ class SilverConfig:
         the format '%m-%d'. The currently only supported case
         is to define the month and day, and an event column is created from the
         year field in the metadata of the bronze field.
+    detect_missing_cols
+        List of column names in bronze of NOTE attributes whose missing values are detected
+        as for keys: blank or punctuation-only strings, words without digits in numbered
+        columns (such as ``"ONBEKEND"``), all-nines placeholder codes (such as ``999999``),
+        and labelled values if the column has few value labels become NULL. In other NOTE
+        attributes, only NULL, NaN and the labelled values of continuous attributes are
+        missing. See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
 
 
     Notes
@@ -153,6 +161,7 @@ class SilverConfig:
         event_time_col_fmt: str | None = "%Y-%m-%d",
         apply_event_time: str | None = None,
         drop_cols: list[str] | None = None,
+        detect_missing_cols: list[str] | None = None,
     ):
 
         self.event_name = event_name
@@ -161,6 +170,7 @@ class SilverConfig:
         self.event_time_col_fmt = event_time_col_fmt
         self.apply_event_time = apply_event_time
         self.drop_cols = drop_cols or []
+        self.detect_missing_cols = detect_missing_cols or []
         # TODO for config validation: dictionaries can only have 1 entry!
         # TODO for config validation: in the dict, also the values need to be unique!
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
@@ -263,68 +273,6 @@ def make_event_table(rel: DuckDBPyRelation, config: SilverConfig, attribute_cols
     )
 
 
-def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Cast to DOUBLE and replace NULLs as per metadata if required.
-
-    Assumes that the column values as well as the declared value labels
-    in the metadata are castable to float.
-
-    DOUBLE represents all integers up to 2**53 exactly. FLOAT only does so up to
-    2**24, and would for instance change the date 20150131 to 20150132.
-
-    Parameters
-    ----------
-    rel
-        Relation with the data to operate on.
-    attr_col_meta
-        Metadata of columns to process.
-
-    Raises
-    ------
-    ValueError
-        If value labels of column metadata are not castable to float.
-    duckdb.BinderException
-        If the column is non-numeric but the column value label keys are float.
-    """
-    for col_meta in attr_col_meta:
-        attr_name = col_meta.variable
-        if col_meta.value_labels is None:
-            logger.debug("No value labels declared for %s", attr_name)
-            if rel.select(attr_name).types[0] not in DUCKDB_NUMERIC_TYPES:
-                logger.debug("Casting %s to DOUBLE", attr_name)
-                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS DOUBLE) AS {attr_name}")
-            continue
-
-        missing_values = [float(x) for x in col_meta.value_labels]
-
-        # According to Kimi, the IN statement here fails if
-        # missing_values is float but the column attr_name is non-numeric.
-        rel = rel.select(f"""
-           * EXCLUDE {attr_name},
-            CASE WHEN
-               {attr_name} IN {missing_values} THEN NULL::DOUBLE
-               ELSE {attr_name}::DOUBLE
-            END AS {attr_name}
-        """)
-    return rel
-
-
-def convert_nans_to_null(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Convert NaNs in continuous columns to NULL."""
-    for col_meta in attr_col_meta:
-        attr_name = col_meta.variable
-
-        rel = rel.select(f"""
-           * EXCLUDE {attr_name},
-            CASE WHEN
-               isnan({attr_name}) THEN NULL
-               ELSE {attr_name}
-            END AS {attr_name}
-        """)
-
-    return rel
-
-
 def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
     """Filter columns in rel based on the configuration.
 
@@ -343,10 +291,10 @@ def clean_key_columns(
 ) -> DuckDBPyRelation:
     """Drop rows with a missing primary key, set missing secondary keys to NULL, and cast the keys to their types.
 
-    Missing values are detected with :py:class:`~data_pipeline.key_columns.KeyColumnCleaner`, and reported
-    in the log as a warning. The cleaner also casts each key to BIGINT, an ENUM or VARCHAR: string
-    identifiers, such as alphanumeric codes, are kept as VARCHAR, and integers stored as strings are
-    cast to BIGINT.
+    Missing values are detected with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`, following
+    :py:data:`~data_pipeline.column_cleaner.KEY_POLICY`, and reported in the log as a warning. The cleaner
+    also casts each key to BIGINT, an ENUM or VARCHAR: string identifiers, such as alphanumeric codes,
+    are kept as VARCHAR, and integers stored as strings are cast to BIGINT.
 
     Parameters
     ----------
@@ -363,7 +311,9 @@ def clean_key_columns(
         If more than :py:data:`MAX_FRAC_DROP_MISSING_KEYS` of the rows would be dropped,
         or if a key column is a date, time or timestamp.
     """
-    rel, report = KeyColumnCleaner(rel, key_cols_meta, config.bronze_primary_key_columns).run()
+    policies = {meta.variable: KEY_POLICY for meta in key_cols_meta}
+    cleaner = ColumnCleaner(rel, key_cols_meta, policies, drop_rows_columns=config.bronze_primary_key_columns)
+    rel, report = cleaner.run()
     if report.frac_dropped > MAX_FRAC_DROP_MISSING_KEYS:
         msg = (
             f"Rows with a missing primary key are more than {MAX_FRAC_DROP_MISSING_KEYS:.0%} of the rows. "
@@ -375,7 +325,66 @@ def clean_key_columns(
     return rel
 
 
-# AI-edited (Claude Opus 5.5): metadata and missing values of the keys, use of ColumnClassifier, and the docstring
+# AI-generated (Claude Opus 5.5)
+def clean_note_columns(
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    attribute_columns_meta: list[SavColumnMeta],
+) -> tuple[DuckDBPyRelation, dict[str, ColumnType]]:
+    """Set missing values of NOTE attributes to NULL, and cast the attributes to their types.
+
+    Missing values and types are found with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`,
+    following :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY`, or
+    :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT` for the attributes in
+    `detect_missing_cols` of the config. They are computed on the whole bronze file, so that
+    filtering rows cannot change the type of an attribute. Labelled values of date, time and
+    timestamp attributes are kept, and their labels reported in the log as a warning.
+
+    Parameters
+    ----------
+    rel
+        Relation with the NOTE attributes to clean.
+    full_table_rel
+        Relation with the whole bronze file.
+    config
+        The silver processing configuration.
+    attribute_columns_meta
+        Metadata of the NOTE attributes.
+
+    Returns
+    -------
+    tuple[DuckDBPyRelation, dict[str, ColumnType]]
+        The relation with the NOTE attributes cleaned, and the type of each attribute.
+
+    Raises
+    ------
+    ValueError
+        If a column in `detect_missing_cols` of the config is not a NOTE attribute.
+    """
+    names = [meta.variable for meta in attribute_columns_meta]
+    unknown = sorted(set(config.detect_missing_cols) - set(names))
+    if len(unknown) > 0:
+        msg = f"Columns in detect_missing_cols are not NOTE attributes: {', '.join(unknown)}. Check the config."
+        raise ValueError(msg)
+
+    policies = {name: NOTE_POLICY_DETECT if name in config.detect_missing_cols else NOTE_POLICY for name in names}
+    rel, report = ColumnCleaner(rel, attribute_columns_meta, policies, stats_rel=full_table_rel).run()
+    if report.has_missing:
+        logger.debug("Missing values in NOTE attributes.\n%s", report)
+
+    for col_meta in attribute_columns_meta:
+        if report.column_types[col_meta.variable] == ColumnType.TEMPORAL and col_meta.value_labels:
+            # the keys of the labels are the numbers stored by SPSS, not dates or times
+            logger.warning(
+                "%s is a date, time or timestamp; its labelled values are kept. Value labels, as stored by SPSS: %s",
+                col_meta.variable,
+                col_meta.value_labels,
+            )
+    return rel, report.column_types
+
+
+# AI-edited (Claude Opus 5.5): metadata and missing values of the keys and NOTE attributes, and the docstring
 def convert_to_silver(
     source_manifest: SourceManifest, source_path: Path, source_filename: Path, dest_path: Path, config: SilverConfig
 ) -> SilverMetaRecord:
@@ -421,18 +430,20 @@ def convert_to_silver(
         2. Drops rows with a missing primary key, such as NULL, ``""`` or a placeholder
         code, and sets missing secondary keys to NULL. The dropped values are reported
         in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values.
-        See :py:class:`~data_pipeline.key_columns.KeyColumnCleaner`.
+        See :py:func:`clean_key_columns`.
         3. Drops columns per the configuration
         4. All columns that are not dropped, used for timestamps, or primary/secondar
         keys, become NOTE attributes. Date, time and timestamp columns are temporal
         attributes. For other columns, the type of the attribute -- continuous, categorical
         or string -- is inferred from the column's distribution and cardinality, compared to
         the one declared in the metadata, and from whether string values are numeric.
-        See :py:class:`~data_pipeline.column_classifier.ColumnClassifier`.
-        5. In continuous NOTE attributes, declared missing values are converted to NULL.
-        String and temporal NOTE attributes are kept as is. This includes temporal values
-        with a value label, such as 9999-12-31, since the label may not declare a missing
-        value but, for instance, an ongoing spell. Such labels are reported in the log.
+        5. In NOTE attributes, NULL and NaN are missing, as well as the labelled values of
+        continuous attributes, which are cast to DOUBLE. Missing values are set to NULL. For
+        the attributes in `detect_missing_cols` of the config, missing values are also
+        detected as for keys. Temporal NOTE attributes are kept as is. This includes temporal
+        values with a value label, such as 9999-12-31, since the label may not declare a
+        missing value but, for instance, an ongoing spell. Such labels are reported in the log.
+        See :py:func:`clean_note_columns`.
 
     The output table is ordered by:
         - primary key declared in the config
@@ -463,6 +474,8 @@ def convert_to_silver(
         If too many rows have a missing primary key, see :py:func:`clean_key_columns`,
         if a key column is a date, time or timestamp, or if too many event times cannot
         be converted to dates.
+    ValueError
+        If a column in `detect_missing_cols` of the config is not a NOTE attribute.
 
     Notes
     -----
@@ -509,21 +522,7 @@ def convert_to_silver(
 
     # Use the full table to avoid any accidental misclassification
     full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
-    classifier = ColumnClassifier(full_table_rel, attribute_columns_meta)
-    cols_to_attr_type = classifier.run()
-
-    for col_meta in attribute_columns_meta:
-        if cols_to_attr_type[col_meta.variable] == ColumnType.TEMPORAL and col_meta.value_labels:
-            # the keys of the labels are the numbers stored by SPSS, not dates or times
-            logger.warning(
-                "%s is a date, time or timestamp; its labelled values are kept. Value labels, as stored by SPSS: %s",
-                col_meta.variable,
-                col_meta.value_labels,
-            )
-
-    continuous_col_meta = [m for m in attribute_columns_meta if cols_to_attr_type[m.variable] == ColumnType.CONTINUOUS]
-    rel = cleanse_continuous(rel, continuous_col_meta)
-    rel = convert_nans_to_null(rel, continuous_col_meta)
+    rel, cols_to_attr_type = clean_note_columns(rel, full_table_rel, config, attribute_columns_meta)
     rel = make_event_table(rel, config, list(cols_to_attr_type.keys()))
 
     rel.to_parquet(str(dest_path))

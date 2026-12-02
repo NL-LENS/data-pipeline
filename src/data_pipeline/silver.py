@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
+from duckdb.sqltypes import DuckDBPyType
 from data_pipeline import silver_schema
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY
@@ -24,6 +25,7 @@ from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver_schema import NoteColumn
 from data_pipeline.silver_schema import PrimaryKeyColumn
 from data_pipeline.silver_schema import SecondaryKeyColumn
+from data_pipeline.utils import _sql_numeric_list
 
 logger = logging.getLogger(__name__)
 

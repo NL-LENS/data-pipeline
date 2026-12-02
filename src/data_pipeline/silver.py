@@ -72,9 +72,10 @@ class SilverConfig:
         One-entry dictionary where key is the entity type from the entity
         vocabulary and the values is a string or a list of strings of
         column names in bronze that constitute the key.
-        The bronze columns are cast to 64-bit integer, to ENUM for short
-        categorical columns such as RINPERSOONS, or kept as VARCHAR for
-        string columns such as alphanumeric identifiers.
+        Once their missing values are NULL, the bronze columns are cast to an
+        ENUM if they are categorical, such as RINPERSOONS with the values "R" and
+        "B", kept as VARCHAR if they hold strings other than integers, such as
+        alphanumeric identifiers, and cast to 64-bit integer otherwise.
         See :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`.
     event_name
         The name of the event.
@@ -94,9 +95,10 @@ class SilverConfig:
         Dictionary where keys are entity types from the entity vocabulary.
         Values are a string or a list of strings of constituting
         columns from bronze.
-        The bronze columns are cast to 64-bit integer, to ENUM for short
-        categorical columns such as RINPERSOONS, or kept as VARCHAR for
-        string columns such as alphanumeric identifiers.
+        Once their missing values are NULL, the bronze columns are cast to an
+        ENUM if they are categorical, such as RINPERSOONS with the values "R" and
+        "B", kept as VARCHAR if they hold strings other than integers, such as
+        alphanumeric identifiers, and cast to 64-bit integer otherwise.
         The order of the dictionary entries as well as the
         bronze column in the values determines the order
         in the resulting `RELATIONS` column.
@@ -116,7 +118,9 @@ class SilverConfig:
         columns (such as ``"ONBEKEND"``), all-nines placeholder codes (such as ``999999``),
         and labelled values if the column has few value labels become NULL. In other NOTE
         attributes, only NULL, NaN and the labelled values of continuous attributes are
-        missing. See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
+        missing. For example, with ``detect_missing_cols=["POSTCODE"]``, the values ``""``
+        and ``"ONBEKEND"`` in a column of postcodes such as ``"1234AB"`` become NULL.
+        See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
 
 
     Notes
@@ -403,7 +407,7 @@ def convert_to_silver(
          - ``BIGINT``, ``ENUM`` or ``VARCHAR``
          - Unique entity identifier. Can be persons, companies or other. Needs to be one
          of the entities in :py:data:`~data_pipeline.silver_schema.ENTITY_COLUMNS`.
-         String identifiers, such as alphanumeric codes, are ``VARCHAR``; composite
+         String identifiers, such as alphanumeric codes, are ``VARCHAR``. Composite
          keys are a ``STRUCT`` of these types. Never NULL, nor has a NULL field.
        * - ``EVENT``
          - ``VARCHAR``
@@ -416,7 +420,7 @@ def convert_to_silver(
          - Key relating to other entities.
        * - ``NOTE``
          - ``STRUCT``
-         - Event attributes; field names and types are inherited from the
+         - Event attributes. Field names and types are inherited from the
            bronze columns (continuous fields are ``DOUBLE``, string fields are ``VARCHAR``,
            temporal fields are for instance ``DATE`` or ``TIMESTAMP``).
 
@@ -433,13 +437,15 @@ def convert_to_silver(
         in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values.
         See :py:func:`clean_key_columns`.
         3. Drops columns per the configuration
-        4. All columns that are not dropped, used for timestamps, or primary/secondar
-        keys, become NOTE attributes. Date, time and timestamp columns are temporal
-        attributes. For other columns, the type of the attribute -- continuous, categorical
-        or string -- is inferred from the column's distribution and cardinality, compared to
-        the one declared in the metadata, and from whether string values are numeric.
+        4. All columns that are not dropped, used for timestamps, or primary/secondary
+        keys, become NOTE attributes. Their types are inferred from their values and value
+        labels. Date, time and timestamp columns are temporal. Columns with value labels and at
+        most as many distinct values as labels, such as ``1`` and ``2`` with the labels
+        ``{1: "Man", 2: "Vrouw"}``, are categorical. VARCHAR columns with a non-numeric value,
+        such as ``"AB012345"``, are string. All other columns are continuous.
         5. In NOTE attributes, NULL and NaN are missing, as well as the labelled values of
-        continuous attributes, which are cast to DOUBLE. Missing values are set to NULL. For
+        continuous attributes, such as ``99999999`` with the label ``"Onbekend"`` in a column of
+        incomes. Missing values are set to NULL, and continuous attributes are cast to DOUBLE. For
         the attributes in `detect_missing_cols` of the config, missing values are also
         detected as for keys. Temporal NOTE attributes are kept as is. This includes temporal
         values with a value label, such as 9999-12-31, since the label may not declare a

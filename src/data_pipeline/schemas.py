@@ -122,6 +122,7 @@ class SavColumnMeta(DuckDBRecord):
     value_labels: dict | None = None  # TODO: may consider alternative to dict/json at some point
 
 
+# AI-edited (Claude Opus 5.5): event_note_types in the docstring
 @dataclass
 class SilverMetaRecord(DuckDBRecord):
     """Container for metadata of a single silver file.
@@ -154,8 +155,8 @@ class SilverMetaRecord(DuckDBRecord):
         file.
     event_note_types:
         Mapping of event attributes to event attribute types: indicates whether
-        an attribute is categorical or continuous.
-        See :py:data:`data_pipeline.silver.AttributeClassifier`.
+        an attribute is categorical, continuous or string.
+        See :py:class:`data_pipeline.column_classifier.ColumnClassifier`.
     """
 
     silver_path: Path = field(metadata={"primary_key": True})

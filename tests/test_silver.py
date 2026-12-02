@@ -1,13 +1,13 @@
 from collections.abc import Callable
-from collections.abc import Generator
-from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 import duckdb
 import duckdb.sqltypes
 import numpy as np
 import polars as pl
+import polars.testing
 import pytest
 from _duckdb import DuckDBPyConnection
 from data_pipeline import silver_schema
@@ -15,12 +15,12 @@ from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
 from data_pipeline.schemas import SourceManifest
-from data_pipeline.silver import AttributeClassifier
-from data_pipeline.silver import NoteAttributeType
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import cleanse_continuous
 from data_pipeline.silver import convert_to_silver
 from data_pipeline.silver import make_event_table
 from .conftest import TestData
+from .conftest import make_column_meta
 
 
 def get_struct_fields_and_types(
@@ -33,176 +33,6 @@ def get_struct_fields_and_types(
     return fields, types
 
 
-@pytest.fixture
-def db_con() -> Generator[duckdb.DuckDBPyConnection]:
-    """Open temporary duckdb connection for duration of the test."""
-    con = duckdb.connect()
-    yield con
-    con.close()
-
-
-@dataclass
-class ColumnConfig:
-    """Configuration for creating one column of test data.
-
-    Closely ties into conftest.TestData.
-
-    Arguments
-    ---------
-    attribute_type: The note attribute type to generate.
-    value_label_keys:
-        The value label keys to for the .sav metadata.
-        For continuous variables,
-        this is used to inject missing values in the .sav meaning.
-        For categorical variables, it is the modalities to draw from.
-    frac_to_corrupt:
-        For continuous variables: the fraction of rows to corrupt.
-        Ignored for categorical variables.
-    generation_func:
-        Function to generate the data.
-        Needs to be None for categorical variables as a default is used.
-        For continuous, needs to be a function using `TestData.rng`. If not given,
-        rng.random is used.
-    expected_attr_type:
-        Expected note attribute type. Defaults to the `attribute_type`.
-    """
-
-    attribute_type: NoteAttributeType
-    value_label_keys: list[str | float | int | None] | None
-    frac_to_corrupt: float | None = None
-    generation_func: Callable | None = None
-    expected_attr_type: NoteAttributeType | None = None
-
-    def __post_init__(self):
-        if self.attribute_type == NoteAttributeType.CATEGORICAL and self.generation_func is not None:
-            msg = "Custom generation functions are only supported for continuous columns."
-            raise NotImplementedError(msg)
-
-        if self.attribute_type == NoteAttributeType.CONTINUOUS and self.generation_func is None:
-            self.generation_func = lambda td: td.rng.random(td.sample_size).astype(np.float64)
-
-        self.expected_attr_type = self.expected_attr_type or self.attribute_type
-
-
-class TestClassifyAttributes(TestData):
-    """Test the attribute classification."""
-
-    def generate_input_data(
-        self, con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]
-    ) -> tuple[duckdb.DuckDBPyRelation, list[SavColumnMeta]]:
-        """Generate input data along metadata."""
-        data_dict = {}
-        metadata = []
-        for col, config in input_dict.items():
-            if config.attribute_type == NoteAttributeType.CATEGORICAL:
-                if config.value_label_keys is None:
-                    msg = "For categorical columns, value_label_keys are necessary"
-                    raise RuntimeError(msg)
-                data_dict[col] = self.make_categorical(config.value_label_keys)
-
-            elif config.attribute_type == NoteAttributeType.CONTINUOUS:
-                assert config.generation_func is not None
-                col_array = config.generation_func(self)
-                if config.value_label_keys:
-                    frac_to_corrupt = 0.05 if config.frac_to_corrupt is None else config.frac_to_corrupt
-                    col_array = self.corrupt(
-                        col_array, inject=config.value_label_keys, size=int(frac_to_corrupt * self.sample_size)
-                    )
-
-                data_dict[col] = col_array
-
-            current_labels = None
-            if config.value_label_keys:
-                current_labels = dict.fromkeys(config.value_label_keys, "")  # label value unused in this function
-
-            meta = SavColumnMeta(
-                variable=col,
-                value_labels=current_labels,
-                # -- same for all
-                source_path=Path("some/path"),
-                source_filename=Path("file.sav"),
-                original_variable="some_var",
-                readstat_type="not_a_real_type",
-                description="",
-            )
-
-            metadata.append(meta)
-
-        rel = con.from_arrow(pl.DataFrame(data_dict).to_arrow())
-
-        return rel, metadata
-
-    @pytest.mark.parametrize(
-        ("input_dict"),
-        [
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_b": ColumnConfig(NoteAttributeType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CONTINUOUS, [99999.0, 99998.0]),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(NoteAttributeType.CATEGORICAL, list(range(100))),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(NoteAttributeType.CATEGORICAL, list(range(1_000))),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CATEGORICAL, ["class_a", "class_b", "missing"]),
-                "col_c": ColumnConfig(NoteAttributeType.CATEGORICAL, list(range(10_000))),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CONTINUOUS, list(range(10_000)), 0.5),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(NoteAttributeType.CONTINUOUS, [None], 1),
-            },
-            {
-                "col_a": ColumnConfig(NoteAttributeType.CONTINUOUS, None),
-                "col_b": ColumnConfig(
-                    NoteAttributeType.CONTINUOUS,
-                    [777, 888, 999],
-                    frac_to_corrupt=0,
-                    generation_func=lambda td: td.rng.binomial(n=1, p=0.5, size=td.sample_size),
-                    expected_attr_type=NoteAttributeType.CATEGORICAL,
-                ),
-            },
-        ],
-        ids=[
-            "categorical_only",
-            "continuous_only",
-            "continuous_only_with_value_labels",
-            "100_categories",
-            "1k_categories",
-            "10k_categories",
-            "continuous_with_many_value_labels",
-            "continuous_all_missing",
-            "continuous_col_with_few_modalities",
-        ],
-    )
-    def test_classify_attributes(self, db_con: DuckDBPyConnection, input_dict: dict[str, ColumnConfig]):
-        """Test the classify_attributes function."""
-        rel, attr_col_meta = self.generate_input_data(db_con, input_dict)
-        classifier = AttributeClassifier(rel, attr_col_meta)
-        result = classifier.run()
-        for col, config in input_dict.items():
-            expected_type = config.expected_attr_type
-            assert result[col] == expected_type, f"event attribute {col} incorrectly classified"
-
-
 config_with_existing_time_col = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -211,6 +41,8 @@ config_with_existing_time_col = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     event_time_col="TIME1",
 )
+
+
 config_without_existing_time_col = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
@@ -218,6 +50,8 @@ config_without_existing_time_col = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     apply_event_time="01-01",
 )
+
+
 config_with_composite_primary_key = SilverConfig(
     primary_key={"person": ["RINPERSOON", "RINPERSOONS"]},
     event_name="income",
@@ -225,6 +59,8 @@ config_with_composite_primary_key = SilverConfig(
     drop_cols=["IRRELEVANT_ID"],
     event_time_col="TIME1",
 )
+
+
 # the following writes IRRELEVANT_ID and TIME2 to NOTE; just for testing
 # TODO: this test should be refactored eventually
 config_without_dropping_cols = SilverConfig(
@@ -235,20 +71,76 @@ config_without_dropping_cols = SilverConfig(
 )
 
 
+# AI-generated (Claude Opus 5.5)
+config_with_string_primary_key = SilverConfig(
+    primary_key={"person": "ALNUM_ID"},
+    event_name="income",
+    filter_col={"RINPERSOONS": "R"},
+    drop_cols=["IRRELEVANT_ID", "RINPERSOON"],
+    apply_event_time="01-01",
+)
+
+
+# AI-generated (Claude Opus 5.5)
+config_with_string_secondary_key = SilverConfig(
+    primary_key={"person": "RINPERSOON"},
+    event_name="income",
+    filter_col={"RINPERSOONS": "R"},
+    secondary_keys={"school": "ALNUM_ID"},
+    drop_cols=["IRRELEVANT_ID"],
+    apply_event_time="01-01",
+)
+
+
+# AI-edited (Claude Opus 5.5): expected_relations_type, and the cases with string keys
 @pytest.mark.parametrize(
-    ("config", "expected_primary_key_type"),
+    ("config", "expected_primary_key_type", "expected_relations_type"),
     [
-        (config_with_existing_time_col, "bigint"),
-        (config_without_existing_time_col, "bigint"),
-        (config_with_composite_primary_key, "struct"),
-        (config_without_dropping_cols, "struct"),
+        (config_with_existing_time_col, "bigint", "integer"),
+        (config_without_existing_time_col, "bigint", "integer"),
+        (config_with_composite_primary_key, "struct", "integer"),
+        (config_without_dropping_cols, "struct", "integer"),
+        (config_with_string_primary_key, "varchar", "integer"),
+        (config_with_string_secondary_key, "bigint", "struct"),
     ],
-    ids=["use_existing_time_col", "make_new_time_col", "primary_key_with_enum", "no_columns_to_drop"],
+    ids=[
+        "use_existing_time_col",
+        "make_new_time_col",
+        "primary_key_with_enum",
+        "no_columns_to_drop",
+        "string_primary_key",
+        "string_secondary_key",
+    ],
 )
 class TestSilver(TestData):
     """Class for testing bronze->silver conversion."""
 
     bronze_ref_year: int = 2024
+
+    # AI-generated (Claude Opus 5.5): the declarations below describe the bronze data that
+    # create_bronze_data makes, so that test_convert_to_silver needs no column names of its own.
+    # Markers for missing values, by key column
+    key_missing_markers: ClassVar[dict[str, tuple[str, ...]]] = {
+        "RINPERSOON": ("", "   ", "-", "ONBEKEND", "999999999"),
+        "ALNUM_ID": ("", "-", "99999999"),
+    }
+    # DuckDB type of the key columns in silver
+    key_types: ClassVar[dict[str, str]] = {
+        "RINPERSOON": "BIGINT",
+        "RINPERSOONS": "ENUM('R', 'not_R')",
+        "ALNUM_ID": "VARCHAR",
+    }
+    # Attributes with non-numeric strings, which are kept as VARCHAR in NOTE
+    string_attributes: ClassVar[frozenset[str]] = frozenset({"ALNUM_ID", "TIME2"})
+    # Checks of the fraction of NULLs in NOTE attributes, given the missing values injected in bronze
+    note_null_frac_checks: ClassVar[dict[str, Callable[[float], bool]]] = {
+        "CONTINUOUS_ATTR1": lambda x: x > 0,
+        "CONTINUOUS_ATTR2": lambda x: x > 0,
+        "CONTINUOUS_ATTR3_NO_MISSING": lambda x: x == 0,
+        "ORDINAL_ATTR_AS_STR_W_EMPTY": lambda x: x > 0,
+        "ORDINAL_ATTR_AS_STR": lambda x: x == 0,
+        "NULL_COL": lambda x: x == 1,
+    }
 
     @pytest.fixture
     def input_paths(self, tmp_path: Path) -> dict[str, Path]:
@@ -259,6 +151,7 @@ class TestSilver(TestData):
             "bronze_file": tmp_path / "bronze.parquet",
         }
 
+    # AI-edited (Claude Opus 5.5): ALNUM_ID column, and markers for missing keys
     def create_bronze_data(self, input_paths: dict[str, Path], config: SilverConfig) -> None:
         """Bronze data used is input for silver.
 
@@ -277,6 +170,7 @@ class TestSilver(TestData):
             "RINPERSOON": self.make_identifiers(),
             "RINPERSOONS": self.make_categorical(["R"], [1]),
             "IRRELEVANT_ID": self.make_identifiers(),
+            "ALNUM_ID": self.make_alphanumeric_identifiers(),
             "CONTINUOUS_ATTR1": self.make_continuous(),
             "CONTINUOUS_ATTR2": self.make_continuous(),
             "CAT_ATTR1": self.make_categorical(["a", "b", "c", "missing"], [0.1, 0.6, 0.2, 0.1]),
@@ -299,6 +193,15 @@ class TestSilver(TestData):
             size=int(0.03 * self.sample_size),
         )
 
+        # missing-key markers: rows are dropped only where the column is the primary key
+        for col, markers in self.key_missing_markers.items():
+            data_dict[col] = self.corrupt(
+                x=data_dict[col],
+                inject=list(markers),
+                size=int(0.02 * self.sample_size),
+                valid=col not in config.bronze_primary_key_columns,
+            )
+
         rinpersoons_valid = "RINPERSOONS" in config.bronze_primary_key_columns
         data_dict["RINPERSOONS"] = self.corrupt(
             x=data_dict["RINPERSOONS"], inject=["not_R"], size=int(0.05 * self.sample_size), valid=rinpersoons_valid
@@ -317,6 +220,7 @@ class TestSilver(TestData):
         data = pl.DataFrame(data_dict)
         data.write_parquet(input_paths["bronze_file"])
 
+    # AI-edited (Claude Opus 5.5): metadata of ALNUM_ID
     @pytest.fixture
     def metadata_db(self, db_file: Path, input_paths: dict[str, Path]) -> None:
         """Metadata corresponding to the bronze data."""
@@ -362,6 +266,16 @@ class TestSilver(TestData):
             source_filename=source_filename,
             variable="IRRELEVANT_ID",
             original_variable="irrelevant_id",
+            readstat_type="str",
+            description="",
+            value_labels=None,
+        )
+
+        alnum_id_meta = SavColumnMeta(
+            source_path=source_path,
+            source_filename=source_filename,
+            variable="ALNUM_ID",
+            original_variable="alnum_id",
             readstat_type="str",
             description="",
             value_labels=None,
@@ -484,6 +398,7 @@ class TestSilver(TestData):
             rinpersoon_meta,
             rinpersoons_meta,
             irrelevant_meta,
+            alnum_id_meta,
             time1_meta,
             time2_meta,
             continuous1_meta,
@@ -497,6 +412,8 @@ class TestSilver(TestData):
         ]
         table.insert_many(column_list)
 
+    # AI-edited (Claude Opus 5.5): expected_relations_type, checks of string and missing values, and column names
+    # taken from the config, silver_schema and the declarations of the bronze data
     @pytest.mark.usefixtures("metadata_db")
     def test_convert_to_silver(  # noqa: PLR0913, PLR0917
         self,
@@ -506,6 +423,7 @@ class TestSilver(TestData):
         tmp_path: Path,
         config: SilverConfig,
         expected_primary_key_type: str,
+        expected_relations_type: str,
     ):
         """Test conversion of bronze to silver."""
         self.create_bronze_data(input_paths, config)
@@ -521,23 +439,29 @@ class TestSilver(TestData):
             config=config,
         )
 
-        silver_df = (
-            pl.read_parquet(input_paths["bronze_file"]).filter(self.validity_mask == 1).cast({"RINPERSOON": pl.Int64})
-        )
+        rel = db_con.read_parquet(dest_path)
+        bronze_df = pl.read_parquet(input_paths["bronze_file"])
+        expected_df = bronze_df.filter(self.validity_mask == 1)
 
         if config.event_time_col:
-            silver_df = silver_df.with_columns(pl.col("TIME1").str.to_date().alias(silver_schema.TIME_COLUMN))
+            event_time = pl.col(config.event_time_col).str.to_date(config.event_time_col_fmt)
         else:
-            year_col = f"{self.bronze_ref_year}-{config.apply_event_time}"
-            silver_df = silver_df.with_columns(pl.lit(year_col).str.to_date().alias(silver_schema.TIME_COLUMN))
+            event_time = pl.lit(f"{self.bronze_ref_year}-{config.apply_event_time}").str.to_date()
+        expected_df = expected_df.with_columns(event_time.alias(silver_schema.TIME_COLUMN))
 
-        sort_keys = [*config.bronze_primary_key_columns, silver_schema.TIME_COLUMN]
-        silver_df = silver_df.sort(by=sort_keys)
-
-        rel = db_con.read_parquet(dest_path)
+        # cast the primary key columns to their types in silver, so that the rows sort as in silver
+        primary_key_dtype = rel.select(config.silver_primary_key_column).pl().dtypes[0]
+        if isinstance(primary_key_dtype, pl.Struct):
+            primary_key_dtypes = [field.dtype for field in primary_key_dtype.fields]
+        else:
+            primary_key_dtypes = [primary_key_dtype]
+        expected_df = expected_df.with_columns(
+            pl.col(col).cast(dtype)
+            for col, dtype in zip(config.bronze_primary_key_columns, primary_key_dtypes, strict=True)
+        ).sort(by=[*config.bronze_primary_key_columns, silver_schema.TIME_COLUMN])
 
         expected_columns = [
-            silver_schema.ENTITY_COLUMNS["person"],
+            config.silver_primary_key_column,
             silver_schema.EVENT_COLUMN,
             silver_schema.TIME_COLUMN,
             silver_schema.RELATION_COLUMN,
@@ -545,44 +469,59 @@ class TestSilver(TestData):
         ]
         assert rel.columns == expected_columns, "Incorrect columns"
 
-        expected_types = [expected_primary_key_type, "varchar", "date", "integer", "struct"]
+        expected_types = [expected_primary_key_type, "varchar", "date", expected_relations_type, "struct"]
         col_types = [t.id for t in rel.types]
         assert col_types == expected_types, "Wrong column types"
 
-        assert silver_df.shape[0] == rel.shape[0], "Wrong number of rows"
+        if config.secondary_keys.entities is not None:
+            fields, types = get_struct_fields_and_types(rel, silver_schema.RELATION_COLUMN)
+            expected_relation_fields = [
+                silver_schema.ENTITY_COLUMNS[entity.type_] for entity in config.secondary_keys.entities
+            ]
+            assert fields == expected_relation_fields, "Wrong relation fields"
+
+            # each relation field is one bronze column: composite secondary keys are not tested here
+            secondary_key_columns = config.bronze_secondary_key_columns
+            expected_relation_types = [self.key_types[col] for col in secondary_key_columns]
+            assert [str(t) for t in types] == expected_relation_types, "Wrong relation types"
+
+            # missing secondary keys become NULL, and their rows are kept
+            for field, col in zip(fields, secondary_key_columns, strict=True):
+                n_null = rel.filter(f"{silver_schema.RELATION_COLUMN}.{field} IS NULL").shape[0]
+                n_markers = expected_df.filter(pl.col(col).is_in(self.key_missing_markers[col])).height
+                assert n_null == n_markers > 0, f"Missing values of {col} should be NULL in {field}"
+
+        assert expected_df.shape[0] == rel.shape[0], "Wrong number of rows"
 
         pl.testing.assert_frame_equal(
-            silver_df.select(silver_schema.TIME_COLUMN), rel.select(silver_schema.TIME_COLUMN).pl()
+            expected_df.select(silver_schema.TIME_COLUMN), rel.select(silver_schema.TIME_COLUMN).pl()
         )
 
-        fields, _ = get_struct_fields_and_types(rel, silver_schema.NOTE_COLUMN)
-        expected_fields = {
-            "CONTINUOUS_ATTR1",
-            "CONTINUOUS_ATTR2",
-            "CONTINUOUS_ATTR3_NO_MISSING",
-            "ORDINAL_ATTR_AS_STR",
-            "ORDINAL_ATTR_AS_STR_W_EMPTY",
-            "NULL_COL",
-            "CAT_ATTR1",
-            "CAT_ATTR2",
+        # all bronze columns that are not keys, dropped or the event time are NOTE attributes
+        non_note_columns = {
+            *config.bronze_primary_key_columns,
+            *config.bronze_secondary_key_columns,
+            *config.cols_to_drop,
         }
-        if len(config.cols_to_drop) == 0:
-            expected_fields.update(["IRRELEVANT_ID", "TIME2"])
+        if config.event_time_col:
+            non_note_columns.add(config.event_time_col)
+        expected_fields = set(bronze_df.columns) - non_note_columns
 
+        fields, types = get_struct_fields_and_types(rel, silver_schema.NOTE_COLUMN)
         assert expected_fields == set(fields), "Note has incorrect fields."
 
-        continuous_cols_missing_frac = {
-            "CONTINUOUS_ATTR1": lambda x: x > 0,
-            "CONTINUOUS_ATTR2": lambda x: x > 0,
-            "CONTINUOUS_ATTR3_NO_MISSING": lambda x: x == 0,
-            "ORDINAL_ATTR_AS_STR_W_EMPTY": lambda x: x > 0,
-            "ORDINAL_ATTR_AS_STR": lambda x: x == 0,
-            "NULL_COL": lambda x: x == 1,
-        }
+        # non-numeric string attributes are kept as VARCHAR
+        note_types = dict(zip(fields, types, strict=True))
+        for col in self.string_attributes & expected_fields:
+            assert note_types[col] == "VARCHAR", f"String attribute {col} should be VARCHAR"
 
-        for col, comparison_func in continuous_cols_missing_frac.items():
+        for col, comparison_func in self.note_null_frac_checks.items():
+            if col not in expected_fields:
+                continue
             avg_null = (
-                rel.select(f"CASE WHEN NOTE.{col} IS NULL THEN 1 ELSE 0 END AS X").aggregate("mean(X)").fetchall()[0][0]
+                rel.select(f"CASE WHEN {silver_schema.NOTE_COLUMN}.{col} IS NULL THEN 1 ELSE 0 END AS X")
+                .aggregate("mean(X)")
+                .fetchall()[0][0]
             )
             assert comparison_func(avg_null), f"Missing values incorrectly coded for {col}"
 
@@ -673,3 +612,15 @@ class TestMakeEventTable(TestData):
             assert rows_with_null_relations.shape[0] == rel.shape[0], (
                 f"Not all rows of {silver_schema.RELATION_COLUMN} are NULL"
             )
+
+
+def test_cleanse_continuous_varchar_column(db_con: DuckDBPyConnection):
+    """Test missing-value replacement in VARCHAR continuous columns.
+
+    See also https://github.com/duckdb/duckdb-python/issues/383
+    """
+    rel = db_con.from_arrow(pl.DataFrame({"ATTR": ["1.5", "99999", "2.5"]}).to_arrow())
+    col_meta = make_column_meta(variable="ATTR", value_labels={99999: "missing"})
+
+    result = cleanse_continuous(rel, [col_meta]).fetchall()
+    assert result == [(1.5,), (None,), (2.5,)], "Missing not converted to None."

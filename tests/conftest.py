@@ -1,7 +1,33 @@
+from collections.abc import Generator
 from pathlib import Path
+import duckdb
 import numpy as np
 import numpy.typing as npt
 import pytest
+from data_pipeline.schemas import SavColumnMeta
+
+
+# AI-edited (Claude Opus 5.5): extracted from TestClassifyAttributes.generate_input_data
+def make_column_meta(variable: str, value_labels: dict | None) -> SavColumnMeta:
+    """Create column metadata for classifier tests; only the variable and value labels matter."""
+    return SavColumnMeta(
+        variable=variable,
+        value_labels=value_labels,
+        # -- same for all
+        source_path=Path("some/path"),
+        source_filename=Path("file.sav"),
+        original_variable="some_var",
+        readstat_type="not_a_real_type",
+        description="",
+    )
+
+
+@pytest.fixture
+def db_con() -> Generator[duckdb.DuckDBPyConnection]:
+    """Open temporary duckdb connection for duration of the test."""
+    con = duckdb.connect()
+    yield con
+    con.close()
 
 
 class TestData:
@@ -20,6 +46,21 @@ class TestData:
         """
         ids = list(self.rng.integers(1, max_id, size=self.sample_size))
         ids = [f"{x:09d}" for x in ids]
+        return np.array(ids)
+
+    # AI-generated (Claude Opus 5.5)
+    def make_alphanumeric_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
+        """Create an array of alphanumeric identifiers, such as "AB012345".
+
+        Each identifier has two uppercase letters followed by zero-padded digits.
+
+        Arguments:
+            max_id: The maximum number drawn for the digits. Using a lower number
+            leads to more repeated identifiers.
+        """
+        letters = self.rng.choice(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), size=(self.sample_size, 2))
+        numbers = self.rng.integers(1, max_id, size=self.sample_size)
+        ids = [f"{a}{b}{x:06d}" for (a, b), x in zip(letters, numbers, strict=True)]
         return np.array(ids)
 
     def make_categorical(self, categories: list[str | int], probs: list[float] | None = None) -> np.ndarray:

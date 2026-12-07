@@ -15,6 +15,7 @@ import pyreadstat
 import pytest
 from _duckdb import DuckDBPyConnection
 from data_pipeline import silver_schema
+from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import ingest_source
 from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.metadata import run_init
@@ -603,7 +604,9 @@ class TestTemporalAttributes(TestData):
 
         bronze_file = tmp_path / "bronze.parquet"
         run_init(tmp_path, db_file)
-        ingest_source(SourceManifest(db_file), tmp_path, self.source_filename, bronze_file)
+        # ingest_source only reads the options for streaming from the config, so the search fields are unused
+        config = BronzeConfig(source_filename_regex="", source_path_regex="", start_year=2024, end_year=2024)
+        ingest_source(SourceManifest(db_file), tmp_path, self.source_filename, bronze_file, config)
         return pl.read_parquet(bronze_file)
 
     def test_temporal_attributes_are_kept(

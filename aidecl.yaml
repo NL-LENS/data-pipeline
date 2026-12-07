@@ -9,8 +9,9 @@ project:
 ai_usage:
   used: true
   summary: |
-    AI was used as an assistant for research and brainstorming.
-    Code is written by hand unless otherwise specified.
+    AI was used as an assistant for research and brainstorming, and to write parts of the code.
+    Code is written by hand unless otherwise specified: comments starting with
+    "AI-generated" or "AI-edited" mark code that AI wrote or changed, and name the model.
   level: moderate
   tools:
   - name: Kimi K3
@@ -25,9 +26,22 @@ ai_usage:
     purpose:
     - code review
     - brainstorming
+  - name: Claude Opus 5.5
+    vendor: Anthropic
+    type: agent
+    model: claude-opus-5-5
+    purpose:
+    - writing and refactoring code for string keys, column classification and missing keys
+    - writing tests
+    - writing docstrings and changelog entries
+    - debugging
   scope:
+    code_generation: true
     code_review: true
+    documentation: true
+    testing: true
     debugging: true
+    refactoring: true
 declaration:
-  date: '2026-10-26'
+  date: '2026-11-30'
   declared_by: NL-LENS team

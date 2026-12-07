@@ -1,30 +1,21 @@
-"""Build silver data.
-
-For approx_count_distinct, see
-- DuckDB implements https://arxiv.org/pdf/1702.01284, see
-https://github.com/duckdb/duckdb/blob/2666f35707b758621f7b4e6e9694be35b41c10b5/src/include/duckdb/common/types/hyperloglog.hpp#L25
-- Basic algorithm has ~= 2% error margin
-    - https://en.wikipedia.org/wiki/HyperLogLog
-    - https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf
-- As reported in the discussion here https://github.com/duckdb/duckdb/issues/20916,
-the error varies depending on the registers used in the algorithm. For few registers (64), the
-theoretical error is 13%. In some tests, the implementation had an average error
-of 3%.
-"""
+"""Build silver data."""
 
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
-from enum import StrEnum
 from itertools import filterfalse
 from pathlib import Path
 from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
-from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
+from data_pipeline.column_cleaner import KEY_POLICY
+from data_pipeline.column_cleaner import NOTE_POLICY
+from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
+from data_pipeline.column_cleaner import ColumnCleaner
+from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -37,17 +28,16 @@ from data_pipeline.silver_schema import SecondaryKeyColumn
 logger = logging.getLogger(__name__)
 
 
-N_SIGMA = 6
-APPROX_SD = 0.13
-
 MAX_FRAC_DROP_DATE_CONVERSION = 0.2
 
 
-class NoteAttributeType(StrEnum):
-    """Encodes types of note attributes."""
+# AI-generated (Claude Opus 5.5)
+MAX_FRAC_DROP_MISSING_KEYS = 0.2
+"""Largest fraction of rows that :py:func:`clean_key_columns` may drop for a missing primary key.
 
-    CONTINUOUS = "continuous"
-    CATEGORICAL = "categorical"
+A larger fraction suggests that the configuration names the wrong key columns, or that
+:py:class:`~data_pipeline.column_cleaner.ColumnCleaner` takes valid values for missing ones.
+"""
 
 
 @dataclass(frozen=True)
@@ -72,6 +62,7 @@ class Filter:
         return cls(column, value)
 
 
+# AI-edited (Claude Opus 5.5): types of the primary and secondary keys in the docstring, and detect_missing_cols
 class SilverConfig:
     """Config for silver processing.
 
@@ -81,8 +72,11 @@ class SilverConfig:
         One-entry dictionary where key is the entity type from the entity
         vocabulary and the values is a string or a list of strings of
         column names in bronze that constitute the key.
-        The bronze columns are assumed to be castable to 64-bit integer, or
-        to ENUM for short categorical columns such as RINPERSOONS.
+        Once their missing values are NULL, the bronze columns are cast to an
+        ENUM if they are categorical, such as RINPERSOONS with the values "R" and
+        "B", kept as VARCHAR if they hold strings other than integers, such as
+        alphanumeric identifiers, and cast to 64-bit integer otherwise.
+        See :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`.
     event_name
         The name of the event.
     filter_col
@@ -101,8 +95,10 @@ class SilverConfig:
         Dictionary where keys are entity types from the entity vocabulary.
         Values are a string or a list of strings of constituting
         columns from bronze.
-        The bronze columns are assumed to be castable to 64-bit integer, or
-        to ENUM for short categorical columns such as RINPERSOONS.
+        Once their missing values are NULL, the bronze columns are cast to an
+        ENUM if they are categorical, such as RINPERSOONS with the values "R" and
+        "B", kept as VARCHAR if they hold strings other than integers, such as
+        alphanumeric identifiers, and cast to 64-bit integer otherwise.
         The order of the dictionary entries as well as the
         bronze column in the values determines the order
         in the resulting `RELATIONS` column.
@@ -116,6 +112,15 @@ class SilverConfig:
         the format '%m-%d'. The currently only supported case
         is to define the month and day, and an event column is created from the
         year field in the metadata of the bronze field.
+    detect_missing_cols
+        List of column names in bronze of NOTE attributes whose missing values are detected
+        as for keys: blank or punctuation-only strings, words without digits in numbered
+        columns (such as ``"ONBEKEND"``), all-nines placeholder codes (such as ``999999``),
+        and labelled values if the column has few value labels become NULL. In other NOTE
+        attributes, only NULL, NaN and the labelled values of continuous attributes are
+        missing. For example, with ``detect_missing_cols=["POSTCODE"]``, the values ``""``
+        and ``"ONBEKEND"`` in a column of postcodes such as ``"1234AB"`` become NULL.
+        See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
 
 
     Notes
@@ -160,6 +165,7 @@ class SilverConfig:
         event_time_col_fmt: str | None = "%Y-%m-%d",
         apply_event_time: str | None = None,
         drop_cols: list[str] | None = None,
+        detect_missing_cols: list[str] | None = None,
     ):
 
         self.event_name = event_name
@@ -168,6 +174,7 @@ class SilverConfig:
         self.event_time_col_fmt = event_time_col_fmt
         self.apply_event_time = apply_event_time
         self.drop_cols = drop_cols or []
+        self.detect_missing_cols = detect_missing_cols or []
         # TODO for config validation: dictionaries can only have 1 entry!
         # TODO for config validation: in the dict, also the values need to be unique!
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
@@ -210,140 +217,6 @@ class SilverConfig:
     def has_event_col(self) -> bool:
         """Return True if event_time_col is defined."""
         return self.event_time_col is not None
-
-
-class AttributeClassifier:
-    """Classifier for event attributes.
-
-    Parameters
-    ----------
-    rel
-        Relation with the data to operate on.
-    attr_cols
-        List of column names in `rel` that are event attributes.
-
-    Notes
-    -----
-    Columns are classified as categorical if the set of unique values
-    in the column matches the set of categories in the .sav metadata.
-
-    In practice, attributes are sequentially classified as:
-        - continuous if their metadata has no value label
-        - continuous if the approximate count of unique
-        values is more than :py:data:`~data_pipeline.silver.N_SIGMA`
-        standard deviations of the reference cardinality. The standard deviation
-        is assumed to be :py:data:`~data_pipeline.silver.APPROX_SD` of the
-        reference cardinality in the metadata, which is conservative.
-        - continuous if the column is of numeric type and has all NaNs.
-        - categorical if the exact count of unique values is less or equal the
-        number of declared categories
-        - continuous otherwise
-    """
-
-    def __init__(self, rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]):
-        self.rel = rel
-        self.attr_col_meta = attr_col_meta
-        self.unassigned_cols: set[str] = {meta.variable for meta in attr_col_meta}
-        self.cols_to_value_labels: dict[str, dict] = {}
-        self.cols_to_attr_type: dict[str, str] = {}
-
-    @property
-    def is_done(self) -> bool:
-        """If True, no unassigned columns are left."""
-        return len(self.unassigned_cols) == 0
-
-    def run(self) -> dict[str, str]:
-        """Run the classification pipeline."""
-        self.assign_on_missing_value_labels()
-        if self.is_done:
-            return self.cols_to_attr_type
-
-        self.assign_on_approx_distinct()
-        if self.is_done:
-            return self.cols_to_attr_type
-
-        self.assign_on_all_nans()
-        if self.is_done:
-            return self.cols_to_attr_type
-
-        self.assign_on_exact_distinct()
-
-        return self.cols_to_attr_type
-
-    def assign_on_all_nans(self) -> None:
-        """Assign continuous if either all rows are NaN or all rows are NULL.
-
-        This is for variables that were not measured but retroactively added to the
-        design schema.
-        """
-        candidate_cols = [col for col in self.unassigned_cols if self.rel.select(col).types[0] in DUCKDB_NUMERIC_TYPES]
-        if len(candidate_cols) == 0:
-            return
-
-        nan_queries = [f"CASE WHEN isnan({x}) THEN 1 ELSE 0 END AS {x}" for x in candidate_cols]
-        nan_query_sql = ",".join(nan_queries)
-
-        null_queries = [f"CASE WHEN {x} IS NULL THEN 1 ELSE 0 END AS {x}" for x in candidate_cols]
-        null_query_sql = ",".join(null_queries)
-
-        aggregation_queries = ",".join([f"MEAN({x}) AS {x}" for x in candidate_cols])
-        count_nans = self.rel.select(nan_query_sql).aggregate(aggregation_queries)
-        count_nulls = self.rel.select(null_query_sql).aggregate(aggregation_queries)
-
-        for col in candidate_cols:
-            n_nan = count_nans.select(col).fetchall()[0][0]
-            n_null = count_nulls.select(col).fetchall()[0][0]
-            if n_nan < 1.0 and n_null < 1.0:
-                continue
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_on_missing_value_labels(self) -> None:
-        """Assign continuous the column has no value labels."""
-        for col_meta in self.attr_col_meta:
-            if col_meta.value_labels is None:
-                self.cols_to_attr_type[col_meta.variable] = NoteAttributeType.CONTINUOUS
-                self.unassigned_cols.remove(col_meta.variable)
-                continue
-            self.cols_to_value_labels[col_meta.variable] = col_meta.value_labels
-
-    def assign_on_approx_distinct(self) -> None:
-        """Assign continuous if the approximate cardinality is high enough."""
-        col_queries = [f"approx_count_distinct({col}) AS {col}" for col in self.cols_to_value_labels]
-        approx_distinct_rel = self.rel.aggregate(", ".join(col_queries)).execute()
-
-        for col, value_labels in self.cols_to_value_labels.items():
-            approx_distinct_count = approx_distinct_rel.select(col).fetchall()[0][0]
-
-            reference_cardinality = len(value_labels)
-            confidence_length = N_SIGMA * APPROX_SD * reference_cardinality
-            if approx_distinct_count <= reference_cardinality + confidence_length:
-                continue
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_on_exact_distinct(self) -> None:
-        """Assign continuous if the exact cardinality count."""
-        count_distincts = self.rel.aggregate(f"COUNT(DISTINCT COLUMNS({list(self.unassigned_cols)}))")
-
-        for col in list(self.unassigned_cols):
-            n_distinct = count_distincts.select(col).fetchall()[0][0]
-            if n_distinct <= len(self.cols_to_value_labels[col]):
-                self.cols_to_attr_type[col] = NoteAttributeType.CATEGORICAL
-            else:
-                self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
-            self.unassigned_cols.remove(col)
-
-    def assign_remaining(self) -> None:
-        """Assign remaining columns."""
-        for col in list(self.unassigned_cols):
-            uniques = self.rel.select(col).distinct().fetchall()
-            uniques = [x[0] for x in uniques]
-            if set(uniques) == set(self.cols_to_value_labels[col].keys()):
-                self.cols_to_attr_type[col] = NoteAttributeType.CATEGORICAL
-                continue
-            logger.info("Residual column %s classified as %s.", col, NoteAttributeType.CONTINUOUS)
-            self.cols_to_attr_type[col] = NoteAttributeType.CONTINUOUS
 
 
 def define_event_time_column(
@@ -404,65 +277,6 @@ def make_event_table(rel: DuckDBPyRelation, config: SilverConfig, attribute_cols
     )
 
 
-def cleanse_continuous(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Cast to FLOAT and replace NULLs as per metadata if required.
-
-    Assumes that the column values as well as the declared value labels
-    in the metadata are castable to float.
-
-    Parameters
-    ----------
-    rel
-        Relation with the data to operate on.
-    attr_col_meta
-        Metadata of columns to process.
-
-    Raises
-    ------
-    ValueError
-        If value labels of column metadata are not castable to float.
-    duckdb.BinderException
-        If the column is non-numeric but the column value label keys are float.
-    """
-    for col_meta in attr_col_meta:
-        attr_name = col_meta.variable
-        if col_meta.value_labels is None:
-            logger.debug("No value labels declared for %s", attr_name)
-            if rel.select(attr_name).types[0] not in DUCKDB_NUMERIC_TYPES:
-                logger.debug("Casting %s to FLOAT", attr_name)
-                rel = rel.select(f"* EXCLUDE {attr_name}, TRY_CAST({attr_name} AS FLOAT) AS {attr_name}")
-            continue
-
-        missing_values = [float(x) for x in col_meta.value_labels]
-
-        # According to Kimi, the IN statement here fails if
-        # missing_values is float but the column attr_name is non-numeric.
-        rel = rel.select(f"""
-           * EXCLUDE {attr_name},
-            CASE WHEN
-               {attr_name} IN {missing_values} THEN NULL::FLOAT
-               ELSE {attr_name}::FLOAT
-            END AS {attr_name}
-        """)
-    return rel
-
-
-def convert_nans_to_null(rel: DuckDBPyRelation, attr_col_meta: list[SavColumnMeta]) -> DuckDBPyRelation:
-    """Convert NaNs in continuous columns to NULL."""
-    for col_meta in attr_col_meta:
-        attr_name = col_meta.variable
-
-        rel = rel.select(f"""
-           * EXCLUDE {attr_name},
-            CASE WHEN
-               isnan({attr_name}) THEN NULL
-               ELSE {attr_name}
-            END AS {attr_name}
-        """)
-
-    return rel
-
-
 def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
     """Filter columns in rel based on the configuration.
 
@@ -475,32 +289,134 @@ def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
     return rel.filter(query)
 
 
-def cast_identifier_columns(
-    rel: DuckDBPyRelation, config: SilverConfig, design_lookup: dict, sav_meta_table: SavMetaTable
+# AI-generated (Claude Opus 5.5)
+def clean_key_columns(
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    key_cols_meta: list[SavColumnMeta],
 ) -> DuckDBPyRelation:
-    """Cast all identifiers required for silver to BIGINT or ENUM."""
-    columns_to_cast = config.bronze_primary_key_columns
-    if config.bronze_secondary_key_columns is not None:
-        columns_to_cast += config.bronze_secondary_key_columns
+    """Drop rows with a missing primary key, set missing secondary keys to NULL, and cast the keys to their types.
 
-    key_cols_meta = [
-        SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
-        for col in columns_to_cast
-    ]
-    cols_to_type = AttributeClassifier(rel, key_cols_meta).run()
+    Missing values are detected with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`, following
+    :py:data:`~data_pipeline.column_cleaner.KEY_POLICY`, and reported in the log as a warning. The cleaner
+    also casts each key to BIGINT, an ENUM or VARCHAR: string identifiers, such as alphanumeric codes,
+    are kept as VARCHAR, and integers stored as strings are cast to BIGINT. Missing values and types
+    are computed on the whole bronze file, so that filtering rows cannot change the type of a key,
+    nor the members of its ENUM. The fraction of dropped rows is computed on `rel`.
 
-    cast_query = []
-    for column, type_ in cols_to_type.items():
-        if type_ == NoteAttributeType.CONTINUOUS:
-            cast_query += [f"CAST({column} AS BIGINT) AS {column}"]
-        elif type_ == NoteAttributeType.CATEGORICAL:
-            value_labels = rel.select(column).distinct().order(column).fetchall()
-            value_labels_str: list[str] = [f"'{x[0]}'" for x in value_labels]
-            cast_query += [f"CAST({column} as ENUM({','.join(value_labels_str)})) AS {column}"]  # type: ignore[arg-type]
-    full_query = f"* EXCLUDE({','.join(cols_to_type.keys())}), {','.join(cast_query)}"
-    return rel.select(full_query)
+    Parameters
+    ----------
+    rel
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config and have a
+        valid event time. The rows with a missing primary key are dropped from it, and its keys
+        are set to NULL where missing and cast.
+    full_table_rel
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the keys, so that these do not depend
+        on which rows `rel` holds. Must have the key columns, with the same types as in `rel`.
+    config
+        The silver processing configuration.
+    key_cols_meta
+        Metadata of the primary and secondary key columns.
+
+    Returns
+    -------
+    DuckDBPyRelation
+        `rel` without the rows with a missing primary key, and with the keys cleaned: missing
+        secondary keys are NULL, and each key is BIGINT, an ENUM or VARCHAR. The other columns
+        are unchanged.
+
+    Raises
+    ------
+    RuntimeError
+        If more than :py:data:`MAX_FRAC_DROP_MISSING_KEYS` of the rows would be dropped,
+        or if a key column is a date, time or timestamp.
+    """
+    policies = {meta.variable: KEY_POLICY for meta in key_cols_meta}
+    cleaner = ColumnCleaner(
+        rel, key_cols_meta, policies, drop_rows_columns=config.bronze_primary_key_columns, stats_rel=full_table_rel
+    )
+    rel, report = cleaner.run()
+    if report.frac_dropped > MAX_FRAC_DROP_MISSING_KEYS:
+        msg = (
+            f"Rows with a missing primary key are more than {MAX_FRAC_DROP_MISSING_KEYS:.0%} of the rows. "
+            f"Check the key columns in the config, or the values below.\n{report}"
+        )
+        raise RuntimeError(msg)
+    if report.has_missing:
+        logger.warning("Missing values in key columns.\n%s", report)
+    return rel
 
 
+# AI-generated (Claude Opus 5.5)
+def clean_note_columns(
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    attribute_columns_meta: list[SavColumnMeta],
+) -> tuple[DuckDBPyRelation, dict[str, ColumnType]]:
+    """Set missing values of NOTE attributes to NULL, and cast the attributes to their types.
+
+    Missing values and types are found with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`,
+    following :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY`, or
+    :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT` for the attributes in
+    `detect_missing_cols` of the config. They are computed on the whole bronze file, so that
+    filtering rows cannot change the type of an attribute. Labelled values of date, time and
+    timestamp attributes are kept, and their labels reported in the log as a warning.
+
+    Parameters
+    ----------
+    rel
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config, have a valid
+        event time and do not miss their primary key, without the columns in `cols_to_drop`. Its
+        NOTE attributes are set to NULL where missing and cast.
+    full_table_rel
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the NOTE attributes, so that these do
+        not depend on which rows `rel` holds. Must have the NOTE attributes, with the same types
+        as in `rel`.
+    config
+        The silver processing configuration.
+    attribute_columns_meta
+        Metadata of the NOTE attributes.
+
+    Returns
+    -------
+    tuple[DuckDBPyRelation, dict[str, ColumnType]]
+        The relation with the NOTE attributes cleaned, and the type of each attribute.
+
+    Raises
+    ------
+    ValueError
+        If a column in `detect_missing_cols` of the config is not a NOTE attribute.
+    """
+    names = [meta.variable for meta in attribute_columns_meta]
+    unknown = sorted(set(config.detect_missing_cols) - set(names))
+    if len(unknown) > 0:
+        msg = f"Columns in detect_missing_cols are not NOTE attributes: {', '.join(unknown)}. Check the config."
+        raise ValueError(msg)
+
+    policies = {name: NOTE_POLICY_DETECT if name in config.detect_missing_cols else NOTE_POLICY for name in names}
+    rel, report = ColumnCleaner(rel, attribute_columns_meta, policies, stats_rel=full_table_rel).run()
+    if report.has_missing:
+        logger.debug("Missing values in NOTE attributes.\n%s", report)
+
+    for col_meta in attribute_columns_meta:
+        if report.column_types[col_meta.variable] == ColumnType.TEMPORAL and col_meta.value_labels:
+            # the keys of the labels are the numbers stored by SPSS, not dates or times
+            logger.warning(
+                "%s is a date, time or timestamp; its labelled values are kept. Value labels, as stored by SPSS: %s",
+                col_meta.variable,
+                col_meta.value_labels,
+            )
+    return rel, report.column_types
+
+
+# AI-edited (Claude Opus 5.5): metadata and missing values of the keys and NOTE attributes, event_note_types as
+# strings, and the docstring
 def convert_to_silver(
     source_manifest: SourceManifest, source_path: Path, source_filename: Path, dest_path: Path, config: SilverConfig
 ) -> SilverMetaRecord:
@@ -515,9 +431,11 @@ def convert_to_silver(
          - DuckDB type
          - Description
        * - ``ENTITY_ID``
-         - ``BIGINT``
+         - ``BIGINT``, ``ENUM`` or ``VARCHAR``
          - Unique entity identifier. Can be persons, companies or other. Needs to be one
          of the entities in :py:data:`~data_pipeline.silver_schema.ENTITY_COLUMNS`.
+         String identifiers, such as alphanumeric codes, are ``VARCHAR``. Composite
+         keys are a ``STRUCT`` of these types. Never NULL, nor has a NULL field.
        * - ``EVENT``
          - ``VARCHAR``
          - Name of the event. Is the same for all rows in the file.
@@ -529,26 +447,37 @@ def convert_to_silver(
          - Key relating to other entities.
        * - ``NOTE``
          - ``STRUCT``
-         - Event attributes; field names and types are inherited from the
-           bronze columns (continuous fields are ``FLOAT``).
+         - Event attributes. Field names and types are inherited from the
+           bronze columns (continuous fields are ``DOUBLE``, string fields are ``VARCHAR``,
+           temporal fields are for instance ``DATE`` or ``TIMESTAMP``).
 
     For example, a row may look like
     ``{PERSON_ID: 12345, DATE: 2025-06-04, RELATIONS: {DWELLING_ID: 3}, NOTE: {attr1: 10, attr2: "Amsterdam"}}``.
 
     The mapping of columns in bronze to columns in silver is defined
     in the SilverConfig.
-    No column for the event type is created; this should be specified
-    in the location where the file is stored, using hive partitioning.
 
     The function processes data, using the column configuration from :py:class:`~data_pipeline.silver.SilverConfig`:
         1. Drops rows based on filter_col in the configuration
-        2. Drops columns per the configuration
-        3. All columns that are not dropped, used for timestamps, or primary/secondar
-        keys, become NOTE attributes. The type of the attribute -- continuous or categorical --
-        is inferred from the column's distribution and cardinality, compared to
-        the one declared in the metadata.
-        See :py:class:`~data_pipeline.silver.AttributeClassifier`.
-        4. In continuous NOTE attributes, declared missing values are converted to NULL.
+        2. Drops rows with a missing primary key, such as NULL, ``""`` or a placeholder
+        code, and sets missing secondary keys to NULL. The dropped values are reported
+        in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values
+        in the whole bronze file. See :py:func:`clean_key_columns`.
+        3. Drops columns per the configuration
+        4. All columns that are not dropped, used for timestamps, or primary/secondary
+        keys, become NOTE attributes. Their types are inferred from their values and value
+        labels. Date, time and timestamp columns are temporal. Columns with value labels and at
+        most as many distinct values as labels, such as ``1`` and ``2`` with the labels
+        ``{1: "Man", 2: "Vrouw"}``, are categorical. VARCHAR columns with a non-numeric value,
+        such as ``"AB012345"``, are string. All other columns are continuous.
+        5. In NOTE attributes, NULL and NaN are missing, as well as the labelled values of
+        continuous attributes, such as ``99999999`` with the label ``"Onbekend"`` in a column of
+        incomes. Missing values are set to NULL, and continuous attributes are cast to DOUBLE. For
+        the attributes in `detect_missing_cols` of the config, missing values are also
+        detected as for keys. Temporal NOTE attributes are kept as is. This includes temporal
+        values with a value label, such as 9999-12-31, since the label may not declare a
+        missing value but, for instance, an ongoing spell. Such labels are reported in the log.
+        See :py:func:`clean_note_columns`.
 
     The output table is ordered by:
         - primary key declared in the config
@@ -573,11 +502,22 @@ def convert_to_silver(
     SilverMetaRecord
         Metadata record for the created silver file.
 
+    Raises
+    ------
+    RuntimeError
+        If too many rows have a missing primary key, see :py:func:`clean_key_columns`,
+        if a key column is a date, time or timestamp, or if too many event times cannot
+        be converted to dates.
+    ValueError
+        If a column in `detect_missing_cols` of the config is not a NOTE attribute.
+
     Notes
     -----
     The function assumes that:
-        - the columns declared as primary keys can be cast to
-        BIGINT or ENUM without error.
+        - the primary and secondary key columns that are classified as integer
+        or categorical can be cast to BIGINT or ENUM without error, once their
+        missing values are NULL. Key columns with non-integer string values are
+        kept as VARCHAR.
         - the file metadata have a non-NULL `ref_period` if the config defines
         a new event time column.
     """
@@ -590,7 +530,15 @@ def convert_to_silver(
     rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
     rel = run_filter(rel, config)
     rel = define_event_time_column(rel, config, file_record)
-    rel = cast_identifier_columns(rel, config, design_lookup, sav_meta_table)
+
+    # Use the full table to avoid any accidental misclassification
+    full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
+
+    key_cols_meta = [
+        SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
+        for col in config.bronze_primary_key_columns + config.bronze_secondary_key_columns
+    ]
+    rel = clean_key_columns(rel, full_table_rel, config, key_cols_meta)
 
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")
@@ -609,16 +557,7 @@ def convert_to_silver(
         for col in attribute_columns
     ]
 
-    # Use the full table to avoid any accidental misclassification
-    full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
-    classifier = AttributeClassifier(full_table_rel, attribute_columns_meta)
-    cols_to_attr_type = classifier.run()
-
-    continuous_col_meta = [
-        m for m in attribute_columns_meta if cols_to_attr_type[m.variable] == NoteAttributeType.CONTINUOUS
-    ]
-    rel = cleanse_continuous(rel, continuous_col_meta)
-    rel = convert_nans_to_null(rel, continuous_col_meta)
+    rel, cols_to_attr_type = clean_note_columns(rel, full_table_rel, config, attribute_columns_meta)
     rel = make_event_table(rel, config, list(cols_to_attr_type.keys()))
 
     rel.to_parquet(str(dest_path))
@@ -637,7 +576,7 @@ def convert_to_silver(
         bronze_event_time_col=config.event_time_col if config.has_event_col else config.apply_event_time,  # type: ignore[arg-type]
         bronze_cols_dropped=config.cols_to_drop,
         last_modified=datetime.now(UTC),
-        event_note_types=cols_to_attr_type,
+        event_note_types={col: str(attr_type) for col, attr_type in cols_to_attr_type.items()},
     )
 
 

@@ -1,16 +1,23 @@
-# AI-generated (Claude Opus 5.5): this whole module, except where marked otherwise. Merged from the
-#  the column classification was rewritten from the
-# hand-written AttributeClassifier. N_SIGMA and APPROX_SD are hand-written, see their marker.
+# AI-generated (Claude Opus 5.5): this whole module, except where marked otherwise. The column classification
+# was rewritten from the hand-written AttributeClassifier. N_SIGMA and APPROX_SD are hand-written, see their marker.
 """Clean columns: set their missing values to NULL, and cast them to their types.
 
 Primary and secondary keys, and event attributes (NOTE columns), are cleaned by
 :py:class:`ColumnCleaner`, each kind of column following its :py:class:`CleaningPolicy`.
 
-This module encodes specificities of the CBS data, such as
-- the metadata do not report whether a column is categorical or continuous; we are trying to infer them here
-- for continuous columns, the reported value labels mean missingness. for categorical columns, they describe the meaning of the row values
-- sometimes, values such as "999999999" are used to signal missingness
-- key columns can be entirely numeric or alphanumeric
+This module encodes specificities of the CBS data, such as:
+
+- The metadata do not report whether a column is categorical, continuous or a string, so this is inferred from its
+  values and value labels. A column with labels and at most as many distinct values as labels is categorical.
+  Date, time and timestamp columns are temporal.
+- Value labels either declare missing values or name categories. In a continuous NOTE attribute, they declare missing
+  values, and in a categorical or string one they name categories. In keys, and the NOTE attributes in
+  ``detect_missing_cols``, they declare missing values if the column has few of them, see
+  :py:data:`MAX_FRAC_MISSING_LABELS`.
+- Missing values are not always declared: Blanks such as ``""`` or ``"-"``, words such as ``"ONBEKEND"`` among
+  identifiers, and codes such as ``"999999999"``. These are only detected in keys and in ``detect_missing_cols``.
+- Key columns can be entirely numeric or alphanumeric. By default, integer keys are cast to BIGINT,
+  categorical keys to an ENUM, and other keys stay VARCHAR. Rows with a missing primary key are dropped.
 """
 
 import math

@@ -235,6 +235,23 @@ class TestKeyColumns:
             "  K2 (set to NULL), 12 missing: '-' (10), ..."
         )
 
+    def test_report_summary_with_stats_rows(self):
+        """Test that the summary says in how many rows the missing values are counted, if not in the cleaned rows."""
+        report = CleaningReport(
+            drop_rows_columns=["K1"],
+            n_missing={"K1": 30},
+            top_missing_values={"K1": [("''", 30)]},
+            column_types={},
+            n_rows=200,
+            n_rows_dropped=3,
+            n_stats_rows=2_000,
+        )
+        assert str(report) == (
+            "Dropped 3 of 200 rows (1.5%) with a missing value in K1.\n"
+            "Missing values in the 2,000 rows used for the statistics:\n"
+            "  K1 (rows dropped), 30 missing: '' (30)"
+        )
+
     @pytest.mark.parametrize(
         ("n_with_digit", "n_unlabelled", "expected"),
         [(9, 10, True), (8, 10, False), (5, 5, True), (0, 0, False)],
@@ -264,7 +281,7 @@ class TestKeyColumns:
         col_meta = [make_column_meta("KEY", None)]
 
         with caplog.at_level(logging.WARNING, logger="data_pipeline.silver"):
-            result = clean_key_columns(rel, MISSING_KEY_CONFIG, col_meta)
+            result = clean_key_columns(rel, rel, MISSING_KEY_CONFIG, col_meta)
 
         assert result.shape[0] == len(DIGIT_IDS)
         assert "KEY (rows dropped), 2 missing: '' (2)" in caplog.text
@@ -275,7 +292,22 @@ class TestKeyColumns:
         rel = make_key_relation(db_con, {"KEY": DIGIT_IDS + [""] * n_missing})
 
         with pytest.raises(RuntimeError, match="missing primary key"):
-            clean_key_columns(rel, MISSING_KEY_CONFIG, [make_column_meta("KEY", None)])
+            clean_key_columns(rel, rel, MISSING_KEY_CONFIG, [make_column_meta("KEY", None)])
+
+    def test_clean_key_columns_follows_full_table(self, db_con: DuckDBPyConnection, caplog: pytest.LogCaptureFixture):
+        """Test that the types and missing values of the keys are computed on the whole file, not the filtered rows."""
+        full = make_key_relation(db_con, {"KEY": [*DIGIT_IDS, "AB000021", ""], "SEC": ["R"] * 20 + ["B", "B"]})
+        rel = full.filter("SEC = 'R'")
+        col_meta = [make_column_meta("KEY", None), make_column_meta("SEC", {"R": "entity1", "B": "entity2"})]
+
+        with caplog.at_level(logging.WARNING, logger="data_pipeline.silver"):
+            result = clean_key_columns(rel, full, MISSING_KEY_CONFIG, col_meta)
+
+        assert result.shape[0] == len(DIGIT_IDS)
+        assert column_type(result, "KEY") == "VARCHAR", "The filtered rows are all integers, but the file is not"
+        assert column_type(result, "SEC") == "ENUM('B', 'R')", "The ENUM has the members of the whole file"
+        assert "Dropped 0 of 20 rows (0.0%)" in caplog.text
+        assert "Missing values in the 22 rows used for the statistics:" in caplog.text
 
 
 # AI-edited (Claude Opus 5.5): renamed types, and support for string columns

@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every 10 distinct unlabelled values (`MAX_FRAC_MISSING_LABELS`). With more labels, as for
   municipality codes, the labels are categories and their values are kept. The most frequent
   missing values are reported in the log, and `convert_to_silver` raises an error if more than
-  20% of the rows would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`).
+  20% of the rows would be dropped (`MAX_FRAC_DROP_MISSING_KEYS`). As for NOTE attributes, the
+  missing values and types of the keys are computed on the whole bronze file, so that
+  `filter_col` cannot change them; the fraction of dropped rows is computed on the filtered rows.
 - Option `detect_missing_cols` in `SilverConfig`: NOTE attributes whose missing values are
   detected as for keys. Off by default, so that only NULL, NaN and the labelled values of
   continuous attributes are missing.

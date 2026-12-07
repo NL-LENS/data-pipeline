@@ -566,7 +566,7 @@ def test_clean_key_columns_rejects_temporal_key(db_con: DuckDBPyConnection):
     rel = db_con.sql("SELECT DATE '2000-01-01' AS DATE_KEY, 1 AS ATTR")
     config = SilverConfig(primary_key={"person": "DATE_KEY"}, event_name="event", apply_event_time="01-01")
     with pytest.raises(RuntimeError, match="DATE_KEY"):
-        clean_key_columns(rel, config, [make_column_meta("DATE_KEY", None)])
+        clean_key_columns(rel, rel, config, [make_column_meta("DATE_KEY", None)])
 
 
 class TestTemporalAttributes(TestData):

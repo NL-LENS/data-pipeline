@@ -291,19 +291,26 @@ def run_filter(rel: DuckDBPyRelation, config: SilverConfig) -> DuckDBPyRelation:
 
 # AI-generated (Claude Opus 5.5)
 def clean_key_columns(
-    rel: DuckDBPyRelation, config: SilverConfig, key_cols_meta: list[SavColumnMeta]
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    key_cols_meta: list[SavColumnMeta],
 ) -> DuckDBPyRelation:
     """Drop rows with a missing primary key, set missing secondary keys to NULL, and cast the keys to their types.
 
     Missing values are detected with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`, following
     :py:data:`~data_pipeline.column_cleaner.KEY_POLICY`, and reported in the log as a warning. The cleaner
     also casts each key to BIGINT, an ENUM or VARCHAR: string identifiers, such as alphanumeric codes,
-    are kept as VARCHAR, and integers stored as strings are cast to BIGINT.
+    are kept as VARCHAR, and integers stored as strings are cast to BIGINT. Missing values and types
+    are computed on the whole bronze file, so that filtering rows cannot change the type of a key,
+    nor the members of its ENUM. The fraction of dropped rows is computed on `rel`.
 
     Parameters
     ----------
     rel
         Relation with the bronze data.
+    full_table_rel
+        Relation with the whole bronze file.
     config
         The silver processing configuration.
     key_cols_meta
@@ -316,7 +323,9 @@ def clean_key_columns(
         or if a key column is a date, time or timestamp.
     """
     policies = {meta.variable: KEY_POLICY for meta in key_cols_meta}
-    cleaner = ColumnCleaner(rel, key_cols_meta, policies, drop_rows_columns=config.bronze_primary_key_columns)
+    cleaner = ColumnCleaner(
+        rel, key_cols_meta, policies, drop_rows_columns=config.bronze_primary_key_columns, stats_rel=full_table_rel
+    )
     rel, report = cleaner.run()
     if report.frac_dropped > MAX_FRAC_DROP_MISSING_KEYS:
         msg = (
@@ -434,8 +443,8 @@ def convert_to_silver(
         1. Drops rows based on filter_col in the configuration
         2. Drops rows with a missing primary key, such as NULL, ``""`` or a placeholder
         code, and sets missing secondary keys to NULL. The dropped values are reported
-        in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values.
-        See :py:func:`clean_key_columns`.
+        in the log. The keys are cast to BIGINT, ENUM or VARCHAR, from their remaining values
+        in the whole bronze file. See :py:func:`clean_key_columns`.
         3. Drops columns per the configuration
         4. All columns that are not dropped, used for timestamps, or primary/secondary
         keys, become NOTE attributes. Their types are inferred from their values and value
@@ -504,11 +513,14 @@ def convert_to_silver(
     rel = run_filter(rel, config)
     rel = define_event_time_column(rel, config, file_record)
 
+    # Use the full table to avoid any accidental misclassification
+    full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
+
     key_cols_meta = [
         SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
         for col in config.bronze_primary_key_columns + config.bronze_secondary_key_columns
     ]
-    rel = clean_key_columns(rel, config, key_cols_meta)
+    rel = clean_key_columns(rel, full_table_rel, config, key_cols_meta)
 
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")
@@ -527,8 +539,6 @@ def convert_to_silver(
         for col in attribute_columns
     ]
 
-    # Use the full table to avoid any accidental misclassification
-    full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
     rel, cols_to_attr_type = clean_note_columns(rel, full_table_rel, config, attribute_columns_meta)
     rel = make_event_table(rel, config, list(cols_to_attr_type.keys()))
 

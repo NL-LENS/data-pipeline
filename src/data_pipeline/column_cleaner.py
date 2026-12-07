@@ -266,9 +266,9 @@ class ColumnProfile:
     1. :py:meth:`ColumnCleaner.profile` computes what the rules need before the missing values
        are known: `n_unlabelled`, `n_with_digit` and `max_length` if the policy detects missing
        values, or else `approx_n_valid` for a column with value labels.
-    2. :py:meth:`ColumnCleaner.find_missing` lists the missing values in `missing_values`, and
-       computes what decides the type from the other values: `n_valid`, `has_non_numeric` and
-       `smallest_valid_values`.
+    2. :py:meth:`ColumnCleaner.find_missing` lists the missing values in `missing_values`, counts
+       the rows in `n_rows`, and computes what decides the type from the other values: `n_valid`,
+       `has_non_numeric` and `smallest_valid_values`.
 
     The methods that take a `column` return SQL on the column of that name, which is either the
     column itself or ``value`` in the relation of its distinct values, see
@@ -304,6 +304,9 @@ class ColumnProfile:
         The distinct missing values, with NULL as None, mapped to their number of rows, such
         as ``{"": 2, "ONBEKEND": 1, None: 5}``. None until :py:meth:`ColumnCleaner.find_missing`
         has listed them, and for a column whose values are not listed, see :py:attr:`needs_values`.
+    n_rows
+        Number of rows in which the distinct values are counted, as the sum of their counts. Only
+        computed with `missing_values`, and None otherwise.
     n_valid
         Number of distinct values that are not missing.
     has_non_numeric
@@ -337,6 +340,7 @@ class ColumnProfile:
     max_length: int | None = None
     approx_n_valid: int | None = None
     missing_values: dict | None = None
+    n_rows: int | None = None
     n_valid: int = 0
     has_non_numeric: bool = False
     smallest_valid_values: list | None = None
@@ -694,9 +698,14 @@ class CleaningReport:
     column_types
         For each column, its type.
     n_rows
-        Number of rows before dropping, or None if no column drops rows.
+        Number of rows of the cleaned relation before dropping, or None if no column drops rows.
     n_rows_dropped
         Number of rows dropped for a missing value in `drop_rows_columns`.
+    n_stats_rows
+        Number of rows of `stats_rel` of the cleaner, in which the missing values are counted,
+        or None if `stats_rel` is the cleaned relation. It is summed from the distinct values of a
+        column whose missing values are listed, so it is also None if there is no such column, in
+        which case no missing value is counted.
 
     Examples
     --------
@@ -705,6 +714,13 @@ class CleaningReport:
         Dropped 4 of 10,004 rows (0.0%) with a missing value in RINPERSOON.
           RINPERSOON (rows dropped), 4 missing: '' (2), '999999999' (1), 'ONBEKEND' (1)
           BEID (set to NULL), 3 missing: NULL (2), '-' (1)
+
+    If the missing values are counted in another relation, such as the whole bronze file while
+    the cleaned rows are filtered, a line says in how many rows::
+
+        Dropped 4 of 1,000 rows (0.4%) with a missing value in RINPERSOON.
+        Missing values in the 10,004 rows used for the statistics:
+          RINPERSOON (rows dropped), 40 missing: '' (20), '999999999' (10), 'ONBEKEND' (10)
     """
 
     drop_rows_columns: list[str]
@@ -713,6 +729,7 @@ class CleaningReport:
     column_types: dict[str, ColumnType]
     n_rows: int | None = None
     n_rows_dropped: int = 0
+    n_stats_rows: int | None = None
 
     @property
     def has_missing(self) -> bool:
@@ -732,6 +749,8 @@ class CleaningReport:
                 f"Dropped {self.n_rows_dropped:,} of {self.n_rows:,} rows ({self.frac_dropped:.1%}) "
                 f"with a missing value in {', '.join(self.drop_rows_columns)}."
             )
+        if self.n_stats_rows is not None and self.has_missing:
+            lines.append(f"Missing values in the {self.n_stats_rows:,} rows used for the statistics:")
         for col, n_missing in self.n_missing.items():
             if n_missing == 0:
                 continue
@@ -944,7 +963,8 @@ class ColumnCleaner:
         """List the missing values of each column, and count its other values for its type.
 
         Runs one query over the distinct values of each column that needs them, see
-        :py:attr:`ColumnProfile.needs_values`. Dates, times and timestamps keep all their values.
+        :py:attr:`ColumnProfile.needs_values`, which also sums their counts into the number of rows
+        of `stats_rel`. Dates, times and timestamps keep all their values.
         The other columns are cleaned without a list: their missing values are NULL, NaN and,
         if the policy says so for a continuous column, the labelled values. For such a column
         that is VARCHAR, one query looks for a non-numeric value, and stops at the first one.
@@ -967,8 +987,8 @@ class ColumnCleaner:
             if column.policy.labels_missing_if_continuous:
                 labelled = f"NOT is_missing AND {column.is_labelled('value')}"
                 labelled_list = f"list({{'value': value, 'n': n}}) FILTER (WHERE {labelled})"
-            aggregates = ", ".join([missing_list, labelled_list, *(query for _, query in queries)])
-            missing, labelled_values, *values = flagged.aggregate(aggregates).fetchall()[0]
+            aggregates = ", ".join([missing_list, labelled_list, "sum(n)", *(query for _, query in queries)])
+            missing, labelled_values, column.n_rows, *values = flagged.aggregate(aggregates).fetchall()[0]
             column.missing_values = _value_counts(missing)
             for (field_name, _), value in zip(queries, values, strict=True):
                 setattr(column, field_name, value)
@@ -976,12 +996,20 @@ class ColumnCleaner:
                 column.missing_values |= _value_counts(labelled_values)
 
     def report(self, columns: dict[str, ColumnProfile]) -> CleaningReport:
-        """Report the missing values and type of each column, and count the rows to drop."""
+        """Report the missing values and type of each column, and count the rows to drop.
+
+        If `stats_rel` is not `rel`, the report also gives its number of rows, in which the missing
+        values are counted. It is taken from :py:meth:`find_missing`, which counts the rows of
+        `stats_rel` for each column whose missing values it lists, so no query counts them here.
+        """
         n_rows = None
         n_rows_dropped = 0
         if len(self.drop_rows_columns) > 0:
             dropped = " OR ".join(columns[col].is_missing for col in self.drop_rows_columns)
             n_rows, n_rows_dropped = self.rel.aggregate(f"count(*), count(*) FILTER (WHERE {dropped})").fetchall()[0]
+        n_stats_rows = None
+        if self.stats_rel is not self.rel:
+            n_stats_rows = next((column.n_rows for column in columns.values() if column.n_rows is not None), None)
 
         n_missing = {}
         top_missing_values = {}
@@ -998,4 +1026,5 @@ class ColumnCleaner:
             column_types={column.name: column.column_type for column in columns.values()},
             n_rows=n_rows,
             n_rows_dropped=n_rows_dropped,
+            n_stats_rows=n_stats_rows,
         )

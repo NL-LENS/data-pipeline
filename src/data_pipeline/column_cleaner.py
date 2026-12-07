@@ -1,10 +1,16 @@
 # AI-generated (Claude Opus 5.5): this whole module, except where marked otherwise. Merged from the
-# modules key_columns and column_classifier; the column classification was rewritten from the
+#  the column classification was rewritten from the
 # hand-written AttributeClassifier. N_SIGMA and APPROX_SD are hand-written, see their marker.
 """Clean columns: set their missing values to NULL, and cast them to their types.
 
 Primary and secondary keys, and event attributes (NOTE columns), are cleaned by
 :py:class:`ColumnCleaner`, each kind of column following its :py:class:`CleaningPolicy`.
+
+This module encodes specificities of the CBS data, such as
+- the metadata do not report whether a column is categorical or continuous; we are trying to infer them here
+- for continuous columns, the reported value labels mean missingness. for categorical columns, they describe the meaning of the row values
+- sometimes, values such as "999999999" are used to signal missingness
+- key columns can be entirely numeric or alphanumeric
 """
 
 import math
@@ -148,7 +154,7 @@ class ColumnType(StrEnum):
     """Type of a column, a NOTE attribute or a primary or secondary key, once its missing values are NULL.
 
     - continuous: numeric column, or VARCHAR column whose values are all numbers, such as
-      amounts or ``"000012345"``. Keys are cast to BIGINT, NOTE attributes to DOUBLE.
+      amounts or ``"000012345"``.
     - categorical: column with value labels and at most as many distinct values as labels,
       such as ``1`` and ``2`` with the labels ``{1: "Man", 2: "Vrouw"}``. Keys are cast to an
       ENUM of their values. NOTE attributes keep their type.

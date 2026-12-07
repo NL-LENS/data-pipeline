@@ -1,5 +1,4 @@
-# AI-generated (Claude Opus 5.5): this whole module, except the code moved from
-# test_column_classifier.py, which keeps its own markers
+# AI-generated (Claude Opus 5.5): this whole module, but based on tests previously for ColumnClassifier
 import logging
 import math
 from collections.abc import Callable

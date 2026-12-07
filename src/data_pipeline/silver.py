@@ -308,13 +308,25 @@ def clean_key_columns(
     Parameters
     ----------
     rel
-        Relation with the bronze data.
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config and have a
+        valid event time. The rows with a missing primary key are dropped from it, and its keys
+        are set to NULL where missing and cast.
     full_table_rel
-        Relation with the whole bronze file.
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the keys, so that these do not depend
+        on which rows `rel` holds. Must have the key columns, with the same types as in `rel`.
     config
         The silver processing configuration.
     key_cols_meta
         Metadata of the primary and secondary key columns.
+
+    Returns
+    -------
+    DuckDBPyRelation
+        `rel` without the rows with a missing primary key, and with the keys cleaned: missing
+        secondary keys are NULL, and each key is BIGINT, an ENUM or VARCHAR. The other columns
+        are unchanged.
 
     Raises
     ------
@@ -357,9 +369,15 @@ def clean_note_columns(
     Parameters
     ----------
     rel
-        Relation with the NOTE attributes to clean.
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config, have a valid
+        event time and do not miss their primary key, without the columns in `cols_to_drop`. Its
+        NOTE attributes are set to NULL where missing and cast.
     full_table_rel
-        Relation with the whole bronze file.
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the NOTE attributes, so that these do
+        not depend on which rows `rel` holds. Must have the NOTE attributes, with the same types
+        as in `rel`.
     config
         The silver processing configuration.
     attribute_columns_meta

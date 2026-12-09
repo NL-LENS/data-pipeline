@@ -168,8 +168,7 @@ The database holds two tables. They differ in what a single row represents.
 Written by `lens init`, which walks `--root` and records every `.sav` file it
 finds. Later filled in further by `lens build bronze` as files get ingested.
 
-When switching to the new filename parser, delete the old metadata database
-file and rerun `lens init` to generate a fresh manifest.
+It is currently not possible to migrate the schema of an existing database and/or existing processed data files. Thus, data and metadata bases are not guaranteed to be compatible across versions of the tool, requiring a re-build of the metadata and the meta database.
 
 | Column | Meaning |
 | --- | --- |

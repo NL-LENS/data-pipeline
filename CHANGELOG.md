@@ -64,8 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
 - `lens init` recognizes more CBS filename layouts, including quarterly files, and matches
-  `.sav` extensions case-insensitively. To upgrade, delete the old metadata database and rerun
-  `lens init`.
+  `.sav` extensions case-insensitively.
+- The schema of the meta database has changed, requiring a re-build of existing meta databases and processed files.
 - `lens build bronze` logs a warning when no readable source files match the filters.
 - `time_cols` are not dropped anymore by default if they are not an event time column. Columns
    to be dropped need to be specified with the `drop_cols` argument

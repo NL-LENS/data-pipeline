@@ -1,7 +1,6 @@
 """Build silver data."""
 
 import logging
-from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -171,7 +170,7 @@ class SilverConfig:
         apply_event_time: str | None = None,
         drop_cols: list[str] | None = None,
         detect_missing_cols: list[str] | None = None,
-        custom_missing: Mapping[str, list[str | int]] | None = None,
+        custom_missing: dict[str, list[str | int]] | None = None,
     ):
 
         self.event_name = event_name

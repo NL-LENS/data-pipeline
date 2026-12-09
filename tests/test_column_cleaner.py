@@ -82,6 +82,7 @@ class TestKeyColumns:
             ([*DIGIT_IDS, "-", "ONBEKEND", "-"], None, [("'-'", 2), ("'ONBEKEND'", 1)], "BIGINT"),
             ([*ALNUM_IDS, None, "", "-"], None, [("''", 1), ("'-'", 1), ("NULL", 1)], "VARCHAR"),
             ([*ALNUM_IDS, "99999999", "ONBEKEND"], None, [("'99999999'", 1), ("'ONBEKEND'", 1)], "VARCHAR"),
+            (["A", "B", "-"], {"A": "A", "B": "B"}, [("'-'", 1)], "ENUM('A', 'B')"),
         ],
         ids=[
             "numeric_null",
@@ -94,6 +95,7 @@ class TestKeyColumns:
             "digit_strings_markers",
             "alphanumeric_null_blank_dash",
             "alphanumeric_placeholder_word",
+            "labelled_category_with_missing_label",
         ],
     )
     def test_drop_missing_primary_key(

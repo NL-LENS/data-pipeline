@@ -1,6 +1,7 @@
 """Build silver data."""
 
 import logging
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -121,13 +122,16 @@ class SilverConfig:
         missing. For example, with ``detect_missing_cols=["POSTCODE"]``, the values ``""``
         and ``"ONBEKEND"`` in a column of postcodes such as ``"1234AB"`` become NULL.
         See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
+    custom_missing
+        Declare custom missings values per column. Mapping of key-value pairs, where
+        keys are column names in the bronze file, and values is a list of missingness
+        indicator, such as 888888888.
 
 
     Notes
     -----
     Columns are dropped in silver as follows:
         - drop_cols
-        - time_cols that are not event_time_col.
         - the filter_col column.
 
     The config supports two uses of event time data:
@@ -166,6 +170,7 @@ class SilverConfig:
         apply_event_time: str | None = None,
         drop_cols: list[str] | None = None,
         detect_missing_cols: list[str] | None = None,
+        custom_missing: Mapping[str, list[str | int]] | None = None,
     ):
 
         self.event_name = event_name
@@ -180,6 +185,7 @@ class SilverConfig:
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
         self.primary_key = PrimaryKeyColumn.from_dict(primary_key)
         self.secondary_keys = SecondaryKeyColumn.from_dict(secondary_keys)
+        self.custom_missing = custom_missing
 
     @property
     def bronze_primary_key_columns(self) -> list[str]:
@@ -200,7 +206,6 @@ class SilverConfig:
     def cols_to_drop(self) -> list[str]:
         """Columns to drop from the table."""
         drop_cols = self.drop_cols.copy()
-        drop_cols += filterfalse(lambda x: x == self.event_time_col, self.time_cols)
 
         if self.filter_col:
             drop_cols += [self.filter_col.column]

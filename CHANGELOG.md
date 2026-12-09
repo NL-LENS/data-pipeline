@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, they were classified as categorical.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
+- `time_cols` are not dropped anymore by default if they are not an event time column. Columns
+   to be dropped need to be specified with the `drop_cols` argument
 
 ### Fixed
 - Classifying the columns of a relation without rows no longer fails with a `TypeError`.

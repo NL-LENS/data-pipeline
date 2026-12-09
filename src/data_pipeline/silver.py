@@ -336,7 +336,7 @@ def clean_key_columns(
     return rel
 
 
-def clean_time_columns(
+def clean_date_columns(
     rel: DuckDBPyRelation,  # noqa: ARG001
     full_table_rel: DuckDBPyRelation,  # noqa: ARG001
     config: SilverConfig,  # noqa: ARG001

@@ -23,9 +23,9 @@ from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.silver import MAX_FRAC_DROP_MISSING_KEYS
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import clean_date_columns
 from data_pipeline.silver import clean_key_columns
 from data_pipeline.silver import clean_note_columns
-from data_pipeline.silver import clean_time_columns
 from .conftest import TestData
 from .conftest import make_column_meta
 
@@ -763,7 +763,7 @@ class TestTimeCols(TestData):
             event_time_col_fmt="%Y%m%d",
             custom_missing={corrupted_column: [missing_value]},
         )
-        output = clean_time_columns(rel, rel, config_for_start_event)
+        output = clean_date_columns(rel, rel, config_for_start_event)
 
         assert output.shape[0] == self.validity_mask.sum(), "Handles missing rows incorrectly."
         assert output.types == [BIGINT, TIMESTAMP, TIMESTAMP], "Returns incorrect column types."

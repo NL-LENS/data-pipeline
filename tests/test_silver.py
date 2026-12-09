@@ -649,6 +649,7 @@ class TestMakeEventTable(TestData):
             ref_period=datetime(2024, 1, 1, tzinfo=UTC),
             version=None,
             bronze_path=Path("something"),
+            filename_pattern_recognized=False,
         )
 
     @pytest.mark.parametrize(

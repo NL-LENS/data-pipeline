@@ -310,16 +310,6 @@ class TestSilver(TestData):
             value_labels=None,
         )
 
-        time2_meta = SavColumnMeta(
-            source_path=source_path,
-            source_filename=source_filename,
-            variable="TIME2",
-            original_variable="TIME2",
-            readstat_type="str",
-            description="",
-            value_labels=None,
-        )
-
         continuous1_meta = SavColumnMeta(
             source_path=source_path,
             source_filename=source_filename,
@@ -637,6 +627,20 @@ class TestTemporalAttributes(TestData):
 class TestMakeEventTable(TestData):
     """Class for testing making the event table."""
 
+    @pytest.fixture
+    def file_record(self) -> FileMetaRecord:
+        """FileMetaRecord for test."""
+        return FileMetaRecord(
+            source_path=Path("some/path"),
+            source_filename=Path("file.sav"),
+            read_access=True,
+            last_modified=datetime(2025, 4, 25, tzinfo=UTC),
+            file_size=1_000,
+            ref_period=datetime(2024, 1, 1, tzinfo=UTC),
+            version=None,
+            bronze_path=Path("something"),
+        )
+
     @pytest.mark.parametrize(
         ("secondary_key_config", "expected_col_type_secondary_key"),
         [
@@ -650,13 +654,14 @@ class TestMakeEventTable(TestData):
         [(True, "struct"), (False, "integer")],
         ids=["with_note_attrs", "no_note_attrs"],
     )
-    def test_make_event_table(
+    def test_make_event_table(  # noqa: PLR0913, PLR0917
         self,
         db_con: DuckDBPyConnection,
         secondary_key_config: dict[str, list[str] | str],
         expected_col_type_secondary_key: str,
         has_event_attrs: bool,
         expected_col_type_note: str,
+        file_record: FileMetaRecord,
     ):
         """Test make_event_table function."""
         data_dict = {
@@ -684,7 +689,8 @@ class TestMakeEventTable(TestData):
         )
 
         rel = db_con.from_arrow(pl.DataFrame(data_dict).to_arrow())
-        result = make_event_table(rel, config, attribute_cols)
+
+        result = make_event_table(rel, config, attribute_cols, file_record)
         expected_columns = [
             silver_schema.ENTITY_COLUMNS["person"],
             silver_schema.EVENT_COLUMN,

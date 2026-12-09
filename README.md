@@ -168,6 +168,9 @@ The database holds two tables. They differ in what a single row represents.
 Written by `lens init`, which walks `--root` and records every `.sav` file it
 finds. Later filled in further by `lens build bronze` as files get ingested.
 
+When switching to the new filename parser, delete the old metadata database
+file and rerun `lens init` to generate a fresh manifest.
+
 | Column | Meaning |
 | --- | --- |
 | `source_path` | Directory holding the file. Part of the primary key. |
@@ -177,7 +180,7 @@ finds. Later filled in further by `lens build bronze` as files get ingested.
 | `file_size` | Size in MB. |
 | `ref_period` | Reference period parsed from the file name, e.g. `INPA2017V3.sav` -> 2017-01-01. Annual, monthly, and quarterly files use the first day of their period. `NULL` when the parser cannot extract a valid date. |
 | `version` | Version number parsed from a recognized file name, e.g. `INPA2017V3.sav` -> 3. When the suffix supplies the reference year or month (`VYYYYn` or `VYYYYMMn`), `n` is the version number. `NULL` for unversioned or unrecognized names. |
-| `filename_pattern_recognized` | `true` when the name matches a supported layout, even if its date is invalid. `false` when the layout is unrecognized, in which case both `ref_period` and `version` are `NULL`. `NULL` for rows that have yet to be evaluated. |
+| `filename_pattern_recognized` | `true` when the name matches a supported layout, even if its date is invalid. `false` when the layout is unrecognized, in which case both `ref_period` and `version` are `NULL`. |
 | `bronze_path` | Path to the parquet file. `NULL` until ingested. |
 | `schema_hash` | Reserved, currently always `NULL`. |
 | `ingested_at` | When the file was converted to parquet. `NULL` until ingested. |

@@ -12,6 +12,7 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
+from data_pipeline.column_cleaner import DATE_POLICY
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
@@ -334,6 +335,19 @@ def clean_key_columns(
     if report.has_missing:
         logger.warning("Missing values in key columns.\n%s", report)
     return rel
+
+
+def clean_time_columns(
+    rel: DuckDBPyRelation,  # noqa: ARG001
+    full_table_rel: DuckDBPyRelation,  # noqa: ARG001
+    config: SilverConfig,  # noqa: ARG001
+) -> DuckDBPyRelation:
+    """Clean time columns.
+
+    FIXME: finish docstring
+    """
+    policy = DATE_POLICY  # noqa: F841
+    raise NotImplementedError
 
 
 # AI-generated (Claude Opus 5.5)

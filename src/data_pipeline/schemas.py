@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 from pathlib import Path
-import duckdb
 from data_pipeline.duckdb_base import DuckDBBigInt
 from data_pipeline.duckdb_base import DuckDBRecord
 from data_pipeline.duckdb_base import DuckDBTable
@@ -15,20 +14,6 @@ class SourceManifest(DuckDBTable):
     """Table for the source manifest."""
 
     table_name = "source_manifest"
-
-    def create_from_record(self, record: DuckDBRecord) -> None:
-        """Create the manifest and add the filename flag to older tables."""
-        super().create_from_record(record)
-        self._ensure_filename_pattern_column()
-
-    def update(self, record: DuckDBRecord) -> None:
-        """Update a manifest row, including when bronze uses an older database."""
-        self._ensure_filename_pattern_column()
-        super().update(record)
-
-    def _ensure_filename_pattern_column(self) -> None:
-        with duckdb.connect(self.db_file) as con:
-            con.execute("ALTER TABLE source_manifest ADD COLUMN IF NOT EXISTS filename_pattern_recognized BOOLEAN")
 
 
 @dataclass

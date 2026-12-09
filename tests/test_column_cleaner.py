@@ -1,4 +1,5 @@
-# AI-generated (Claude Opus 5.5): this whole module, but based on tests previously for ColumnClassifier
+# AI-generated (Claude Opus 5.5): this whole module (with stated exceptions), but based on tests previously
+# for ColumnClassifier
 import logging
 import math
 from collections.abc import Callable
@@ -693,6 +694,23 @@ class TestNoteColumns(TestData):
 
         assert report.column_types == {"CAT": ColumnType.CATEGORICAL}
         assert [row[0] for row in result.fetchall()] == [1.0, 2.0, None, 1.0]
+
+    # AI-edited (Claude Opus 5.5): refactor of hand-written test
+    def test_categorical_with_missing_label(self, db_con: DuckDBPyConnection):
+        """Test that an unlabelled "-" is a value of a string attribute, unless detection makes it missing."""
+        rel = make_key_relation(db_con, {"CAT": ["A", "B", "-", "A"]})
+        col_meta = [make_column_meta("CAT", {"A": "A", "B": "B"})]
+
+        # without detection, "-" is a third value for two labels, so the attribute is a string
+        result, report = clean_notes(rel, col_meta)
+        assert report.column_types == {"CAT": ColumnType.STRING}
+        assert [row[0] for row in result.fetchall()] == ["A", "B", "-", "A"]
+
+        # with detection, "-" is missing, so the two values left fit the labels and the attribute is categorical
+        result, report = clean_notes(rel, col_meta, NOTE_POLICY_DETECT)
+        assert report.column_types == {"CAT": ColumnType.CATEGORICAL}
+        assert result.types == ["VARCHAR"], "Categorical attributes keep their type"
+        assert [row[0] for row in result.fetchall()] == ["A", "B", None, "A"]
 
     # AI-generated (Claude Opus 5.5)
     def test_types_follow_stats_relation(self, db_con: DuckDBPyConnection):

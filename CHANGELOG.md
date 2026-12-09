@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Option `detect_missing_cols` in `SilverConfig`: NOTE attributes whose missing values are
   detected as for keys. Off by default, so that only NULL, NaN and the labelled values of
   continuous attributes are missing.
+- The source manifest records `filename_pattern_recognized`, which indicates whether a filename
+  matches a supported CBS layout.
 
 ### Removed
 - `AttributeClassifier` is removed. `ColumnCleaner`, in the new module
@@ -48,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cleanse_continuous` and `convert_nans_to_null` are removed: `clean_note_columns` sets NULL,
   NaN and the labelled values of continuous NOTE attributes to NULL, and casts continuous
   attributes to `DOUBLE`.
+- `extract_ref_period` was removed. Use the first value returned by `parse_filename` instead.
 
 ### Changed
 - `NoteAttributeType` is renamed to `ColumnType`, since it now also applies to primary and
@@ -60,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, they were classified as categorical.
 - The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
 - `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
+- `lens init` recognizes more CBS filename layouts, including quarterly files, and matches
+  `.sav` extensions case-insensitively. To upgrade, delete the old metadata database and rerun
+  `lens init`.
+- `lens build bronze` logs a warning when no readable source files match the filters.
 - `time_cols` are not dropped anymore by default if they are not an event time column. Columns
    to be dropped need to be specified with the `drop_cols` argument
 

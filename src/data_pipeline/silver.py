@@ -254,7 +254,7 @@ def make_event_table(
         rel = rel.select(f"""*, '{year_col}'::DATE AS {silver_schema.TIME_COLUMN}""")
         time_colname_query = silver_schema.TIME_COLUMN
     else:
-        time_colname_query = f"{config.event_time_col} aS {silver_schema.TIME_COLUMN}"
+        time_colname_query = f"{config.event_time_col} AS {silver_schema.TIME_COLUMN}"
 
     event_col_query = f"'{config.event_name}' AS {silver_schema.EVENT_COLUMN}"
     rel = rel.select(f"{primary_key_query}, {event_col_query}, {time_colname_query}, {relations_query}, {note_query}")

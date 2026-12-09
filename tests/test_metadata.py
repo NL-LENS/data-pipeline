@@ -38,6 +38,7 @@ def file_metadata() -> Sequence[FileMetaRecord]:
         file_size=120.9,
         ref_period=datetime(2012, 1, 1, tzinfo=UTC),
         version=2,
+        filename_pattern_recognized=False,
     )
     record1 = FileMetaRecord(
         source_path=Path("data1/"),
@@ -47,6 +48,7 @@ def file_metadata() -> Sequence[FileMetaRecord]:
         file_size=5000.42,
         ref_period=datetime(2015, 1, 1, tzinfo=UTC),
         version=4,
+        filename_pattern_recognized=False,
     )
 
     return [record0, record1]

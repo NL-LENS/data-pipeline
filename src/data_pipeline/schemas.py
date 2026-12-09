@@ -58,7 +58,7 @@ class FileMetaRecord(DuckDBRecord):
     ingested_at:
         If ingested, the date and time of ingestion.
     filename_pattern_recognized:
-        Whether the filename matched a supported layout. None means it has not been evaluated.
+        Required keyword indicating whether the filename matched a supported layout.
 
     Example
     -------
@@ -78,7 +78,7 @@ class FileMetaRecord(DuckDBRecord):
     bronze_path: Path | None = None
     schema_hash: DuckDBBigInt | None = None
     ingested_at: datetime | None = None
-    filename_pattern_recognized: bool | None = None
+    filename_pattern_recognized: bool = field(kw_only=True)
 
 
 @dataclass

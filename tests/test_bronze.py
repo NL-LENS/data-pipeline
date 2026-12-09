@@ -60,6 +60,7 @@ class TestBronze(TestData):
             file_size=self.size_file_in,
             ref_period=None,
             version=None,
+            filename_pattern_recognized=False,
         )
         file_record2 = FileMetaRecord(
             source_path=tmp_path,
@@ -69,6 +70,7 @@ class TestBronze(TestData):
             file_size=10.5,
             ref_period=None,
             version=None,
+            filename_pattern_recognized=False,
         )
         table = SourceManifest(db_file=db_file)
         table.create_from_record(file_record1)
@@ -263,6 +265,7 @@ class TestBuild(TestData):
             file_size=10.34,
             ref_period=datetime(2020, 1, 1, tzinfo=UTC),
             version=3,
+            filename_pattern_recognized=True,
         )
         file_record2 = FileMetaRecord(
             source_path=tmp_path,
@@ -272,6 +275,7 @@ class TestBuild(TestData):
             file_size=10.35,
             ref_period=datetime(2021, 1, 1, tzinfo=UTC),
             version=2,
+            filename_pattern_recognized=True,
         )
         file_record3 = FileMetaRecord(
             source_path=tmp_path,
@@ -281,6 +285,7 @@ class TestBuild(TestData):
             file_size=10.8,
             ref_period=datetime(2022, 1, 1, tzinfo=UTC),
             version=2,
+            filename_pattern_recognized=True,
         )
 
         table = SourceManifest(db_file=db_file)

@@ -263,6 +263,16 @@ As :py:data:`NOTE_POLICY`, but missing values are also detected as for keys, by 
 ``""`` and ``"ONBEKEND"`` become NULL.
 """
 
+DATE_POLICY = CleaningPolicy(
+    kind="DATE column",
+    detect_missing=True,
+    numeric_pattern=INTEGER_PATTERN,
+    labels_missing_if_continuous=False,
+    continuous_cast="",
+    enum_categorical=False,
+    allow_temporal=True,
+)
+
 
 @dataclass
 class ColumnProfile:

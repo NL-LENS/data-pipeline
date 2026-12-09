@@ -9,6 +9,8 @@ import numpy as np
 import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
+from duckdb.sqltypes import BIGINT
+from duckdb.sqltypes import TIMESTAMP
 from data_pipeline.column_cleaner import APPROX_SD
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import N_SIGMA
@@ -22,6 +24,7 @@ from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.silver import MAX_FRAC_DROP_MISSING_KEYS
 from data_pipeline.silver import SilverConfig
+from data_pipeline.silver import clean_date_columns
 from data_pipeline.silver import clean_key_columns
 from data_pipeline.silver import clean_note_columns
 from .conftest import TestData
@@ -732,3 +735,55 @@ class TestNoteColumns(TestData):
         )
         with pytest.raises(ValueError, match="NOPE"):
             clean_note_columns(rel, rel, config, [make_column_meta("X", None)])
+
+
+@pytest.mark.xfail(reason="not yet implemented.")
+@pytest.mark.parametrize("date_types", [int, str], ids=["integer", "string"])
+@pytest.mark.parametrize(
+    ("corrupted_column", "missing_rows_are_valid"),
+    [("END", True), ("START", False)],
+    ids=["missing_in_attr_col", "missing_in_event_time_col"],
+)
+class TestTimeCols(TestData):
+    """Test cleaning of time columns."""
+
+    def test_clean_time_cols(
+        self, db_con: duckdb.DuckDBPyConnection, corrupted_column: str, missing_rows_are_valid: bool, date_types: type
+    ) -> None:
+        """Test cleaning of key columns.
+
+        Test case is inspired by partnership file, which records one partnership
+        per row, with end and start date. The test config is for extracting the
+        start event. Here, missing rows are valid for the end date, but not
+        for the start date column.
+        """
+        # TODO: parameterize? use also string time columns?
+        data_dict = {
+            "PERSON": self.make_identifiers().astype(np.int64),
+            "START": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
+            "END": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
+        }
+
+        missing_value = 888888888
+
+        data_dict[corrupted_column] = self.corrupt(
+            x=data_dict[corrupted_column],
+            inject=[missing_value],
+            size=int(0.2 * self.sample_size),
+            valid=missing_rows_are_valid,
+        )
+
+        rel = db_con.from_arrow(pl.DataFrame(data_dict).to_arrow())
+
+        config_for_start_event = SilverConfig(
+            primary_key={"person": "PERSON"},
+            event_name="partnership",
+            time_cols=["START", "END"],
+            event_time_col="START",
+            event_time_col_fmt="%Y%m%d",
+            custom_missing={corrupted_column: [missing_value]},
+        )
+        output = clean_date_columns(rel, rel, config_for_start_event)
+
+        assert output.shape[0] == self.validity_mask.sum(), "Handles missing rows incorrectly."
+        assert output.types == [BIGINT, TIMESTAMP, TIMESTAMP], "Returns incorrect column types."

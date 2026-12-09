@@ -11,6 +11,7 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
+from data_pipeline.column_cleaner import DATE_POLICY
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
@@ -121,13 +122,16 @@ class SilverConfig:
         missing. For example, with ``detect_missing_cols=["POSTCODE"]``, the values ``""``
         and ``"ONBEKEND"`` in a column of postcodes such as ``"1234AB"`` become NULL.
         See :py:data:`~data_pipeline.column_cleaner.NOTE_POLICY_DETECT`.
+    custom_missing
+        Declare custom missings values per column. Mapping of key-value pairs, where
+        keys are column names in the bronze file, and values is a list of missingness
+        indicator, such as 888888888.
 
 
     Notes
     -----
     Columns are dropped in silver as follows:
         - drop_cols
-        - time_cols that are not event_time_col.
         - the filter_col column.
 
     The config supports two uses of event time data:
@@ -166,6 +170,7 @@ class SilverConfig:
         apply_event_time: str | None = None,
         drop_cols: list[str] | None = None,
         detect_missing_cols: list[str] | None = None,
+        custom_missing: dict[str, list[str | int]] | None = None,
     ):
 
         self.event_name = event_name
@@ -180,6 +185,7 @@ class SilverConfig:
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
         self.primary_key = PrimaryKeyColumn.from_dict(primary_key)
         self.secondary_keys = SecondaryKeyColumn.from_dict(secondary_keys)
+        self.custom_missing = custom_missing
 
     @property
     def bronze_primary_key_columns(self) -> list[str]:
@@ -200,7 +206,6 @@ class SilverConfig:
     def cols_to_drop(self) -> list[str]:
         """Columns to drop from the table."""
         drop_cols = self.drop_cols.copy()
-        drop_cols += filterfalse(lambda x: x == self.event_time_col, self.time_cols)
 
         if self.filter_col:
             drop_cols += [self.filter_col.column]
@@ -219,37 +224,12 @@ class SilverConfig:
         return self.event_time_col is not None
 
 
-def define_event_time_column(
-    rel: DuckDBPyRelation, config: SilverConfig, file_record: FileMetaRecord
+def make_event_table(
+    rel: DuckDBPyRelation,
+    config: SilverConfig,
+    attribute_cols: list[str],
+    file_record: FileMetaRecord,
 ) -> DuckDBPyRelation:
-    """Define the event-time column of data in a relation."""
-    if config.has_event_col:
-        rel_with_original_event_time = rel.select(config.event_time_col).limit(10)
-        nrow_start = rel.shape[0]
-        rel = rel.select(f"""* EXCLUDE({config.event_time_col}),
-                         try_strptime({config.event_time_col}, '{config.event_time_col_fmt}')::DATE
-                         AS {config.event_time_col}""")
-        rel = rel.filter(f"{config.event_time_col} IS NOT NULL")
-        nrow_end = rel.shape[0]
-        if nrow_end <= (1 - MAX_FRAC_DROP_DATE_CONVERSION) * nrow_start:
-            msg = (
-                f"Date-casting reduced the number of rows by more "
-                f"than {MAX_FRAC_DROP_DATE_CONVERSION * 100}%. Occurred in: {config.event_time_col} to DATE "
-                f"with date format '{config.event_time_col_fmt}' \n"
-                f"Here is a sample of what {config.event_time_col} looks like "
-                f"in the bronze data:\n {rel_with_original_event_time.pl()}"
-            )
-            raise RuntimeError(msg)
-    else:
-        # TODO: task for config validation
-        year = file_record.ref_period.year  # type: ignore[union-attr]
-        year_col = f"{year}-{config.apply_event_time}"
-        rel = rel.select(f"""*, '{year_col}'::DATE AS {silver_schema.TIME_COLUMN}""")
-
-    return rel
-
-
-def make_event_table(rel: DuckDBPyRelation, config: SilverConfig, attribute_cols: list[str]) -> DuckDBPyRelation:
     """Transform a relation into the event-table format.
 
     Parameters
@@ -267,9 +247,15 @@ def make_event_table(rel: DuckDBPyRelation, config: SilverConfig, attribute_cols
     relations_query = config.secondary_keys.event_table_query()
     primary_key_query = config.primary_key.event_table_query()
 
-    time_colname_query = (
-        f"{config.event_time_col} AS {silver_schema.TIME_COLUMN}" if config.has_event_col else silver_schema.TIME_COLUMN
-    )
+    if not config.has_event_col:
+        # TODO: task for config validation
+        year = file_record.ref_period.year  # type: ignore[union-attr]
+        year_col = f"{year}-{config.apply_event_time}"
+        rel = rel.select(f"""*, '{year_col}'::DATE AS {silver_schema.TIME_COLUMN}""")
+        time_colname_query = silver_schema.TIME_COLUMN
+    else:
+        time_colname_query = f"{config.event_time_col} AS {silver_schema.TIME_COLUMN}"
+
     event_col_query = f"'{config.event_name}' AS {silver_schema.EVENT_COLUMN}"
     rel = rel.select(f"{primary_key_query}, {event_col_query}, {time_colname_query}, {relations_query}, {note_query}")
     return rel.order(
@@ -348,6 +334,19 @@ def clean_key_columns(
     if report.has_missing:
         logger.warning("Missing values in key columns.\n%s", report)
     return rel
+
+
+def clean_date_columns(
+    rel: DuckDBPyRelation,  # noqa: ARG001
+    full_table_rel: DuckDBPyRelation,  # noqa: ARG001
+    config: SilverConfig,  # noqa: ARG001
+) -> DuckDBPyRelation:
+    """Clean time columns.
+
+    FIXME: finish docstring
+    """
+    policy = DATE_POLICY  # noqa: F841
+    raise NotImplementedError
 
 
 # AI-generated (Claude Opus 5.5)
@@ -529,7 +528,6 @@ def convert_to_silver(
 
     rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
     rel = run_filter(rel, config)
-    rel = define_event_time_column(rel, config, file_record)
 
     # Use the full table to avoid any accidental misclassification
     full_table_rel = con.read_parquet(file_record.bronze_path)  # type: ignore[arg-type]
@@ -558,7 +556,7 @@ def convert_to_silver(
     ]
 
     rel, cols_to_attr_type = clean_note_columns(rel, full_table_rel, config, attribute_columns_meta)
-    rel = make_event_table(rel, config, list(cols_to_attr_type.keys()))
+    rel = make_event_table(rel, config, list(cols_to_attr_type.keys()), file_record)
 
     rel.to_parquet(str(dest_path))
     con.close()

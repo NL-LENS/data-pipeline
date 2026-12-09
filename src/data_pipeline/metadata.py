@@ -4,8 +4,7 @@ The module assumes that all raw data are in one root directory.
 
 Notes
 -----
-`parse_filename` extracts the reference period, version, and layout match
-together. `extract_version` returns the version alone.
+`parse_filename` extracts the reference period, version, and layout match.
 """
 
 import logging
@@ -118,12 +117,6 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
             ref_period = None
         return ref_period, version, True
     return None, None, False
-
-
-def extract_version(x: str) -> int | None:
-    """Return the version parsed from a source filename."""
-    _, version, _ = parse_filename(x)
-    return version
 
 
 def collect_file_info(root_dir: Path | str, exclude_dir: list | None = None) -> Sequence[FileMetaRecord]:

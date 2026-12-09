@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cleanse_continuous` and `convert_nans_to_null` are removed: `clean_note_columns` sets NULL,
   NaN and the labelled values of continuous NOTE attributes to NULL, and casts continuous
   attributes to `DOUBLE`.
-- `extract_ref_period` was removed. Use the first value returned by `parse_filename` instead.
+- `extract_ref_period` and `extract_version` were removed. Use the first and second values
+  returned by `parse_filename`, respectively.
 
 ### Changed
 - `NoteAttributeType` is renamed to `ColumnType`, since it now also applies to primary and

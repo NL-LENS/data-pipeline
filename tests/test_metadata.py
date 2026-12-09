@@ -11,7 +11,6 @@ import pytest
 from data_pipeline.metadata import RAW_DATA_FILE_TYPES
 from data_pipeline.metadata import collect_file_info
 from data_pipeline.metadata import create_manifest
-from data_pipeline.metadata import extract_version
 from data_pipeline.metadata import filter_list
 from data_pipeline.metadata import parse_filename
 from data_pipeline.metadata import run_init
@@ -139,51 +138,93 @@ class TestCollectFileInfo:
         assert set(parsed_metadata) == set(expected_metadata)
 
 
-@pytest.mark.parametrize(
-    ("test_input", "expected"),
-    [
-        ("INPATAB2015V3.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("SPOLIS200905V12.sav", datetime(2009, 5, 1, tzinfo=UTC)),
-        ("SPOLIS200913V2.sav", None),
-        ("INPA2024TABV2.sav", datetime(2024, 1, 1, tzinfo=UTC)),
-        ("INPA2024TABX.sav", None),  # no "V" in string -> current assumption on file names
-        ("SOMEOTHERTAB2015LONGERSTRINGV5.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("SOMEBUSV421.sav", None),
-        ("GBAHUISHOUDENSBUS2014.sav", datetime(2014, 1, 1, tzinfo=UTC)),
-        ("VERDACHTEN2015.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("NCOVORUG2007.SAV", datetime(2007, 1, 1, tzinfo=UTC)),
-        ("DATASET202401.sav", None),
-        ("DATASET1993-2008.sav", None),
-        ("GBAHUISHOUDENS2015BUSV1.sav", datetime(2015, 1, 1, tzinfo=UTC)),
-        ("140328 VRLSRGPERSONENTAB 200501V1.sav", datetime(2005, 1, 1, tzinfo=UTC)),
-        ("111020 POLISIKOBUS 200602V1.sav", datetime(2006, 2, 1, tzinfo=UTC)),
-        ("140301 VRLSRGPERSONENTAB 200513V1.sav", None),
-    ],
-)
-def test_parse_filename_ref_period(test_input: str, expected: datetime | None):
-    """Test the reference period returned by parse_filename."""
-    ref_period, _, _ = parse_filename(test_input)
-    assert ref_period == expected
+class TestParseFilename:
+    """Test filename parsing and how its results are stored in the manifest."""
 
+    @pytest.mark.parametrize(
+        ("test_input", "expected"),
+        [
+            ("INPATAB2015V3.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+            ("SPOLIS200905V12.sav", datetime(2009, 5, 1, tzinfo=UTC)),
+            ("SPOLIS200913V2.sav", None),
+            ("INPA2024TABV2.sav", datetime(2024, 1, 1, tzinfo=UTC)),
+            ("INPA2024TABX.sav", None),  # no "V" in string -> current assumption on file names
+            ("SOMEOTHERTAB2015LONGERSTRINGV5.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+            ("SOMEBUSV421.sav", None),
+            ("GBAHUISHOUDENSBUS2014.sav", datetime(2014, 1, 1, tzinfo=UTC)),
+            ("VERDACHTEN2015.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+            ("NCOVORUG2007.SAV", datetime(2007, 1, 1, tzinfo=UTC)),
+            ("DATASET202401.sav", None),
+            ("DATASET1993-2008.sav", None),
+            ("GBAHUISHOUDENS2015BUSV1.sav", datetime(2015, 1, 1, tzinfo=UTC)),
+            ("140328 VRLSRGPERSONENTAB 200501V1.sav", datetime(2005, 1, 1, tzinfo=UTC)),
+            ("111020 POLISIKOBUS 200602V1.sav", datetime(2006, 2, 1, tzinfo=UTC)),
+            ("140301 VRLSRGPERSONENTAB 200513V1.sav", None),
+        ],
+    )
+    def test_extracts_ref_period(self, test_input: str, expected: datetime | None) -> None:
+        """Test the reference period returned by parse_filename."""
+        ref_period, _, _ = parse_filename(test_input)
+        assert ref_period == expected
 
-@pytest.mark.parametrize(
-    ("test_input", "expected"),
-    [
-        ("INPATAB2015V3.sav", 3),
-        ("SPOLIS200905V12.sav", 12),
-        ("SPOLIS200913V2.sav", 2),
-        ("SPOLIS2009VX.sav", None),
-        ("INPA2024TABV2.sav", 2),
-        ("INPA2024TABX.sav", None),
-        ("SOMEOTHERTAB2015LONGERSTRINGTABV5.sav", 5),
-        ("SOMEBUSV421.sav", None),
-        ("140328 VRLSRGPERSONENTAB 200501V1.sav", 1),
-    ],
-)
-def test_extract_version(test_input: str, expected: int | None):
-    """Test extract_version."""
-    result = extract_version(test_input)
-    assert result == expected
+    @pytest.mark.parametrize(
+        ("test_input", "expected"),
+        [
+            ("INPATAB2015V3.sav", 3),
+            ("SPOLIS200905V12.sav", 12),
+            ("SPOLIS200913V2.sav", 2),
+            ("SPOLIS2009VX.sav", None),
+            ("INPA2024TABV2.sav", 2),
+            ("INPA2024TABX.sav", None),
+            ("SOMEOTHERTAB2015LONGERSTRINGTABV5.sav", 5),
+            ("SOMEBUSV421.sav", None),
+            ("140328 VRLSRGPERSONENTAB 200501V1.sav", 1),
+        ],
+    )
+    def test_extracts_version(self, test_input: str, expected: int | None) -> None:
+        """Test the version returned by parse_filename."""
+        _, version, _ = parse_filename(test_input)
+        assert version == expected
+
+    def test_manifest_filename_pattern(self, db_file: Path, tmp_path: Path) -> None:
+        """Store the filename layout match independently of valid date or version values."""
+        expected = [
+            ("GBAHUISHOUDENSBUS2014.sav", True, date(2014, 1, 1), None),
+            ("VERDACHTEN2015.sav", True, date(2015, 1, 1), None),
+            ("NCOVORUG2007.SAV", True, date(2007, 1, 1), None),
+            ("INPATAB2015V3.sav", True, date(2015, 1, 1), 3),
+            ("INPATAB2025V2026091.sav", True, date(2025, 1, 1), 2026091),
+            ("inpatab2016v3.SaV", True, date(2016, 1, 1), 3),
+            ("SOMEBUSV2024.sav", False, None, None),
+            ("SOMEBUSV421.sav", False, None, None),
+            ("SPOLISLONGBAANTABV20241.sav", True, date(2024, 1, 1), 1),
+            ("ZELFSTANDIGENMNDBEDRAGBUSV20251.sav", True, date(2025, 1, 1), 1),
+            ("EBBCPB2012n.SAV", True, date(2012, 1, 1), None),
+            ("ebbNWLeiding2020n.SAV", True, date(2020, 1, 1), None),
+            ("131209 SECMBUS 2011V2.sav", True, date(2011, 1, 1), 2),
+            ("140930 EIGENDOMWOZTAB1995V1.sav", True, date(1995, 1, 1), 1),
+            ("090603_RIO_B8322_1995V1.SAV", True, date(1995, 1, 1), 1),
+            ("TVLQ22021_totaal_V2.sav", True, date(2021, 4, 1), 2),
+            ("DRT_BEID_20233V2.sav", True, date(2023, 7, 1), 2),
+            ("VNGrealisatie_LASD_161011_LifeEventsbestand_V1.SAV", False, None, None),
+            ("100901 KLEMS PS_C_Delfstoffenwinning_1993-2008V1.sav", False, None, None),
+            ("ENERGIESUBSIDIESWONINGEN2021-2025V1.sav", False, None, None),
+            ("VRLGBAOVERLIJDENTABV2026091.sav", True, date(2026, 9, 1), 1),
+            ("VRLGBAHUISHOUDENSBUSV2025121.sav", True, date(2025, 12, 1), 1),
+            ("VRLGBAOVERLIJDENTABV2026132.sav", True, None, 2),
+            ("SPOLIS200913V2.sav", True, None, 2),
+            ("lookup.sav", False, None, None),
+        ]
+        for filename, *_ in expected:
+            (tmp_path / filename).touch()
+
+        run_init(tmp_path, db_file)
+
+        with duckdb.connect(db_file, read_only=True) as con:
+            rows = con.sql(
+                "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
+            ).fetchall()
+        assert set(rows) == set(expected)
 
 
 def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRecord]) -> None:
@@ -194,47 +235,6 @@ def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRe
         expected_name = "source_manifest"
         count = con.execute(f"SELECT COUNT(*) FROM {expected_name}").fetchone()[0]  # noqa: S608
         assert count == len(file_metadata), "Incorrect number of rows"
-
-
-def test_manifest_filename_pattern(db_file: Path, tmp_path: Path) -> None:
-    """Store the filename layout match independently of valid date or version values."""
-    expected = [
-        ("GBAHUISHOUDENSBUS2014.sav", True, date(2014, 1, 1), None),
-        ("VERDACHTEN2015.sav", True, date(2015, 1, 1), None),
-        ("NCOVORUG2007.SAV", True, date(2007, 1, 1), None),
-        ("INPATAB2015V3.sav", True, date(2015, 1, 1), 3),
-        ("INPATAB2025V2026091.sav", True, date(2025, 1, 1), 2026091),
-        ("inpatab2016v3.SaV", True, date(2016, 1, 1), 3),
-        ("SOMEBUSV2024.sav", False, None, None),
-        ("SOMEBUSV421.sav", False, None, None),
-        ("SPOLISLONGBAANTABV20241.sav", True, date(2024, 1, 1), 1),
-        ("ZELFSTANDIGENMNDBEDRAGBUSV20251.sav", True, date(2025, 1, 1), 1),
-        ("EBBCPB2012n.SAV", True, date(2012, 1, 1), None),
-        ("ebbNWLeiding2020n.SAV", True, date(2020, 1, 1), None),
-        ("131209 SECMBUS 2011V2.sav", True, date(2011, 1, 1), 2),
-        ("140930 EIGENDOMWOZTAB1995V1.sav", True, date(1995, 1, 1), 1),
-        ("090603_RIO_B8322_1995V1.SAV", True, date(1995, 1, 1), 1),
-        ("TVLQ22021_totaal_V2.sav", True, date(2021, 4, 1), 2),
-        ("DRT_BEID_20233V2.sav", True, date(2023, 7, 1), 2),
-        ("VNGrealisatie_LASD_161011_LifeEventsbestand_V1.SAV", False, None, None),
-        ("100901 KLEMS PS_C_Delfstoffenwinning_1993-2008V1.sav", False, None, None),
-        ("ENERGIESUBSIDIESWONINGEN2021-2025V1.sav", False, None, None),
-        ("VRLGBAOVERLIJDENTABV2026091.sav", True, date(2026, 9, 1), 1),
-        ("VRLGBAHUISHOUDENSBUSV2025121.sav", True, date(2025, 12, 1), 1),
-        ("VRLGBAOVERLIJDENTABV2026132.sav", True, None, 2),
-        ("SPOLIS200913V2.sav", True, None, 2),
-        ("lookup.sav", False, None, None),
-    ]
-    for filename, *_ in expected:
-        (tmp_path / filename).touch()
-
-    run_init(tmp_path, db_file)
-
-    with duckdb.connect(db_file, read_only=True) as con:
-        rows = con.sql(
-            "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
-        ).fetchall()
-    assert set(rows) == set(expected)
 
 
 @mock.patch("data_pipeline.metadata.collect_file_info")

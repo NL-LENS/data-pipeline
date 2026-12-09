@@ -49,7 +49,7 @@ class FileMetaRecord(DuckDBRecord):
     ref_period:
         If available, the date and time of the reference period. See :func:`~data_pipeline.metadata.parse_filename`.
     version
-        If available, the integer version number. See :func:`~extract_version`.
+        If available, the integer version number. See :func:`~data_pipeline.metadata.parse_filename`.
     bronze_path:
         If ingested, the path to the bronze parquet file.
     schema_hash:

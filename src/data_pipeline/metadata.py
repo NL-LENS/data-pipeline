@@ -61,21 +61,35 @@ FILENAME_PATTERNS = {
 
 
 def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
-    """Return the reference period, version, and whether a filename pattern matched.
+    """Extract metadata from a source filename.
 
+    Parameters
+    ----------
+    filename : str
+        Source filename, including its extension if present.
+
+    Returns
+    -------
+    ref_period : datetime or None
+        Midnight UTC on the first day of the month or quarter, or January 1
+        for annual files. Returns None if no valid date can be parsed.
+    version : int or None
+        Numeric revision, or None for unversioned or unrecognized filenames.
+    recognized : bool
+        Whether the filename matches a supported layout, even if its date
+        is invalid.
+
+    Notes
+    -----
     Standard versioned names contain a four-digit year, an optional two-digit
-    month, and optional intervening text before the `V` and its version digits.
+    month, and optional intervening text before the ``V`` and its version digits.
     For names with a six-digit release date prefix, use the period after the
-    dataset name. A `VYYYYn` or `VYYYYMMn` suffix supplies the reference year
+    dataset name. A ``VYYYYn`` or ``VYYYYMMn`` suffix supplies the reference year
     or month and single-digit revision when no period appears before the suffix.
     An unversioned dataset code ending in a letter followed directly by four
     year digits has an annual reference period.
 
-    Reference periods are represented as midnight UTC on the first day of the
-    month or quarter, or January 1 for annual files. Years must be between 1800
-    and 2099 and months must be `01` through `12`.
-    A recognized layout with an invalid date returns `None` for the period.
-    Without a matching layout, both values are `None` and the flag is `False`.
+    Years must be between 1800 and 2099 and months must be 01 through 12.
 
     Examples
     --------

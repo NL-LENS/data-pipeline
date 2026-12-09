@@ -47,7 +47,7 @@ class FileMetaRecord(DuckDBRecord):
     file_size:
         Size of the file in MB.
     ref_period:
-        If available, the date and time of the reference period. See :func:`~extract_ref_period`.
+        If available, the date and time of the reference period. See :func:`~data_pipeline.metadata.parse_filename`.
     version
         If available, the integer version number. See :func:`~extract_version`.
     bronze_path:

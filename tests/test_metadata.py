@@ -11,9 +11,9 @@ import pytest
 from data_pipeline.metadata import RAW_DATA_FILE_TYPES
 from data_pipeline.metadata import collect_file_info
 from data_pipeline.metadata import create_manifest
-from data_pipeline.metadata import extract_ref_period
 from data_pipeline.metadata import extract_version
 from data_pipeline.metadata import filter_list
+from data_pipeline.metadata import parse_filename
 from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
 
@@ -160,10 +160,10 @@ class TestCollectFileInfo:
         ("140301 VRLSRGPERSONENTAB 200513V1.sav", None),
     ],
 )
-def test_extract_ref_period(test_input: str, expected: datetime | None):
-    """Test extract_ref_period."""
-    result = extract_ref_period(test_input)
-    assert result == expected
+def test_parse_filename_ref_period(test_input: str, expected: datetime | None):
+    """Test the reference period returned by parse_filename."""
+    ref_period, _, _ = parse_filename(test_input)
+    assert ref_period == expected
 
 
 @pytest.mark.parametrize(

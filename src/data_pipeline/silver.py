@@ -11,12 +11,12 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
-from data_pipeline.column_cleaner import DATE_POLICY
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnType
+from data_pipeline.column_cleaner import date_policy_with_missing
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -87,8 +87,8 @@ class SilverConfig:
         Currently only supports filtering on one column of string type, and
         filtering on one value.
         The filter column is dropped after filtering.
-    time_cols
-        List of column names in bronze that are timestamps.
+    date_cols
+        List of column names in bronze that are dates.
     drop_cols
         List of column names in bronze to be dropped. A common use case
         are identifier columns that are not used in silver.
@@ -103,13 +103,13 @@ class SilverConfig:
         The order of the dictionary entries as well as the
         bronze column in the values determines the order
         in the resulting `RELATIONS` column.
-    event_time_col
-        Column name in bronze identifying the time of the event.
-    event_time_col_fmt
-        Format of event_time_col in the bronze data (after converting to string).
+    event_date_col
+        Column name in bronze identifying the date of the event.
+    date_col_fmt
+        Format of all date columns declared in `date_cols` in the bronze data (after converting to string).
         Follows the duckdb spec: https://duckdb.org/docs/lts/sql/functions/dateformat#format-specifiers
-    apply_event_time
-        If given, creates a new column referring to event time. Must match
+    apply_event_date
+        If given, creates a new column referring to event date. Must match
         the format '%m-%d'. The currently only supported case
         is to define the month and day, and an event column is created from the
         year field in the metadata of the bronze field.
@@ -125,7 +125,7 @@ class SilverConfig:
     custom_missing
         Declare custom missings values per column. Mapping of key-value pairs, where
         keys are column names in the bronze file, and values is a list of missingness
-        indicator, such as 888888888.
+        indicator, such as 88888888.
 
 
     Notes
@@ -134,13 +134,15 @@ class SilverConfig:
         - drop_cols
         - the filter_col column.
 
-    The config supports two uses of event time data:
-        - using an existing column as the event time column. Requires specifying
-        `event_time_col` and `event_time_col_fmt`.
-        - applying a new column. Requires specifying `apply_event_time` and
-        setting `event_time_col=None` and `time_cols=None`. The latter assumes that
+    The config supports two uses of event date data:
+        - using an existing column as the column. Requires specifying
+        `event_date_col`, `date_cols` and `date_col_fmt`.
+        In this case, it is assumed that all columns in `date_cols` are convertible
+        with the same `date_col_fmt`.
+        - applying a new column. Requires specifying `apply_event_date` and
+        setting `event_date_col=None` and `date_cols=None`. The latter assumes that
         the bronze file does not have any time column that needs to be dropped
-        in silver.
+        in silver. Assumes there are no other columns to be casted to DATE.
 
     These constraints are currently not enforced by the config.
 
@@ -164,20 +166,20 @@ class SilverConfig:
         event_name: str,
         secondary_keys: dict[str, list[str] | str] | None = None,
         filter_col: dict[str, str] | None = None,
-        time_cols: list[str] | None = None,
-        event_time_col: str | None = None,
-        event_time_col_fmt: str | None = "%Y-%m-%d",
-        apply_event_time: str | None = None,
+        date_cols: list[str] | None = None,
+        event_date_col: str | None = None,
+        date_col_fmt: str | None = "%Y-%m-%d",
+        apply_event_date: str | None = None,
         drop_cols: list[str] | None = None,
         detect_missing_cols: list[str] | None = None,
         custom_missing: dict[str, list[str | int]] | None = None,
     ):
 
         self.event_name = event_name
-        self.time_cols = time_cols or []
-        self.event_time_col = event_time_col
-        self.event_time_col_fmt = event_time_col_fmt
-        self.apply_event_time = apply_event_time
+        self.date_cols = date_cols or []
+        self.event_date_col = event_date_col
+        self.date_col_fmt = date_col_fmt
+        self.apply_event_date = apply_event_date
         self.drop_cols = drop_cols or []
         self.detect_missing_cols = detect_missing_cols or []
         # TODO for config validation: dictionaries can only have 1 entry!
@@ -185,7 +187,7 @@ class SilverConfig:
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
         self.primary_key = PrimaryKeyColumn.from_dict(primary_key)
         self.secondary_keys = SecondaryKeyColumn.from_dict(secondary_keys)
-        self.custom_missing = custom_missing
+        self.custom_missing = {} if custom_missing is None else custom_missing
 
     @property
     def bronze_primary_key_columns(self) -> list[str]:
@@ -214,14 +216,23 @@ class SilverConfig:
     @property
     def event_idx_columns(self) -> list[Sequence[str] | str]:
         """List of columns defining an event."""
-        if self.event_time_col:
-            return [self.bronze_primary_key_columns, self.event_time_col]
+        if self.event_date_col:
+            return [self.bronze_primary_key_columns, self.event_date_col]
         return [self.bronze_primary_key_columns, silver_schema.TIME_COLUMN]
 
     @property
     def has_event_col(self) -> bool:
-        """Return True if event_time_col is defined."""
-        return self.event_time_col is not None
+        """Return True if event_date_col is defined."""
+        return self.event_date_col is not None
+
+    @property
+    def date_convertible_cols(self) -> list[str] | None:
+        """Return all columns convertible to DATE."""
+        if not self.event_date_col:
+            return None
+        if not self.date_cols:
+            return [self.event_date_col]
+        return [self.event_date_col, *self.date_cols]
 
 
 def make_event_table(
@@ -250,11 +261,11 @@ def make_event_table(
     if not config.has_event_col:
         # TODO: task for config validation
         year = file_record.ref_period.year  # type: ignore[union-attr]
-        year_col = f"{year}-{config.apply_event_time}"
+        year_col = f"{year}-{config.apply_event_date}"
         rel = rel.select(f"""*, '{year_col}'::DATE AS {silver_schema.TIME_COLUMN}""")
         time_colname_query = silver_schema.TIME_COLUMN
     else:
-        time_colname_query = f"{config.event_time_col} AS {silver_schema.TIME_COLUMN}"
+        time_colname_query = f"{config.event_date_col} AS {silver_schema.TIME_COLUMN}"
 
     event_col_query = f"'{config.event_name}' AS {silver_schema.EVENT_COLUMN}"
     rel = rel.select(f"{primary_key_query}, {event_col_query}, {time_colname_query}, {relations_query}, {note_query}")
@@ -296,7 +307,7 @@ def clean_key_columns(
     rel
         Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
         these are the rows of the bronze file that pass `filter_col` of the config and have a
-        valid event time. The rows with a missing primary key are dropped from it, and its keys
+        valid event date. The rows with a missing primary key are dropped from it, and its keys
         are set to NULL where missing and cast.
     full_table_rel
         Relation with all rows of the bronze file, before any row is filtered or dropped. It is
@@ -337,16 +348,55 @@ def clean_key_columns(
 
 
 def clean_date_columns(
-    rel: DuckDBPyRelation,  # noqa: ARG001
-    full_table_rel: DuckDBPyRelation,  # noqa: ARG001
-    config: SilverConfig,  # noqa: ARG001
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    col_meta: list[SavColumnMeta],
 ) -> DuckDBPyRelation:
-    """Clean time columns.
+    """Clean date columns.
 
-    FIXME: finish docstring
+    Missing values found with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`,
+    following :py:func:`~data_pipeline.column_cleaner.date_policy_with_missing` for all
+    date columns in the config.
+    Missing values are computed on the whole bronze file, so that
+    filtering rows cannot change the type of an attribute.
+    The config further defines the datetime format to apply to all columns,
+    and values declared as custom missing are converted to NULL.
+
+    Parameters
+    ----------
+    rel
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config, have a valid
+        event date and do not miss their primary key, without the columns in `cols_to_drop`. Its
+        NOTE attributes are set to NULL where missing and cast.
+    full_table_rel
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the NOTE attributes, so that these do
+        not depend on which rows `rel` holds. Must have the NOTE attributes, with the same types
+        as in `rel`.
+    config
+        The silver processing configuration.
+    cols_meta
+        Metadata of the columns to be processed.
+
+    Returns
+    -------
+    DuckDBPyRelation
+        The relation with all date columns cleaned.
     """
-    policy = DATE_POLICY  # noqa: F841
-    raise NotImplementedError
+    if config.event_date_col is None or config.date_col_fmt is None:
+        raise ValueError  # TODO: task for config validation
+
+    policies = {
+        meta.variable: date_policy_with_missing(config.date_col_fmt, config.custom_missing.get(meta.variable, None))
+        for meta in col_meta
+    }
+    cleaner = ColumnCleaner(
+        rel, col_meta, policies, drop_rows_columns=[config.event_date_col], stats_rel=full_table_rel
+    )
+    rel, _ = cleaner.run()
+    return rel
 
 
 # AI-generated (Claude Opus 5.5)
@@ -370,7 +420,7 @@ def clean_note_columns(
     rel
         Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
         these are the rows of the bronze file that pass `filter_col` of the config, have a valid
-        event time and do not miss their primary key, without the columns in `cols_to_drop`. Its
+        event date and do not miss their primary key, without the columns in `cols_to_drop`. Its
         NOTE attributes are set to NULL where missing and cast.
     full_table_rel
         Relation with all rows of the bronze file, before any row is filtered or dropped. It is
@@ -505,7 +555,7 @@ def convert_to_silver(
     ------
     RuntimeError
         If too many rows have a missing primary key, see :py:func:`clean_key_columns`,
-        if a key column is a date, time or timestamp, or if too many event times cannot
+        if a key column is a date, time or timestamp, or if too many event dates cannot
         be converted to dates.
     ValueError
         If a column in `detect_missing_cols` of the config is not a NOTE attribute.
@@ -518,7 +568,7 @@ def convert_to_silver(
         missing values are NULL. Key columns with non-integer string values are
         kept as VARCHAR.
         - the file metadata have a non-NULL `ref_period` if the config defines
-        a new event time column.
+        a new event date column.
     """
     design_lookup = {"source_path": source_path, "source_filename": source_filename}
     file_record = FileMetaRecord.from_table(design_lookup, table=source_manifest)
@@ -540,6 +590,13 @@ def convert_to_silver(
 
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")
+
+    if config.date_convertible_cols:
+        date_cols_meta = [
+            SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
+            for col in config.date_convertible_cols
+        ]
+        rel = clean_date_columns(rel, full_table_rel, config, date_cols_meta)
 
     columns = rel.columns
     attribute_columns = filterfalse(
@@ -571,7 +628,7 @@ def convert_to_silver(
         bronze_path=Path(file_record.bronze_path),  # type: ignore[arg-type]
         bronze_primary_key_cols=config.bronze_primary_key_columns,
         bronze_secondary_key_cols=config.secondary_keys.to_dict(),
-        bronze_event_time_col=config.event_time_col if config.has_event_col else config.apply_event_time,  # type: ignore[arg-type]
+        bronze_event_time_col=config.event_date_col if config.has_event_col else config.apply_event_date,  # type: ignore[arg-type]
         bronze_cols_dropped=config.cols_to_drop,
         last_modified=datetime.now(UTC),
         event_note_types={col: str(attr_type) for col, attr_type in cols_to_attr_type.items()},

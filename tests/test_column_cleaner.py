@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
 from duckdb.sqltypes import BIGINT
-from duckdb.sqltypes import TIMESTAMP
+from duckdb.sqltypes import DATE
 from data_pipeline.column_cleaner import APPROX_SD
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import N_SIGMA
@@ -42,7 +42,7 @@ NUMERIC_IDS = [float(i) for i in range(1, 21)]
 CODES = [f"{i:04d}" for i in range(1, 21)]
 
 
-MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01")
+MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01")
 
 
 def make_key_relation(con: DuckDBPyConnection, columns: dict[str, list]) -> duckdb.DuckDBPyRelation:
@@ -731,44 +731,48 @@ class TestNoteColumns(TestData):
         """Test that a column in detect_missing_cols that is not a NOTE attribute raises an error."""
         rel = make_key_relation(db_con, {"X": NUMERIC_IDS})
         config = SilverConfig(
-            primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01", detect_missing_cols=["NOPE"]
+            primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01", detect_missing_cols=["NOPE"]
         )
         with pytest.raises(ValueError, match="NOPE"):
             clean_note_columns(rel, rel, config, [make_column_meta("X", None)])
 
 
-@pytest.mark.xfail(reason="not yet implemented.")
 @pytest.mark.parametrize("date_types", [int, str], ids=["integer", "string"])
 @pytest.mark.parametrize(
     ("corrupted_column", "missing_rows_are_valid"),
-    [("END", True), ("START", False)],
+    [("END_DATE", True), ("START_DATE", False)],
     ids=["missing_in_attr_col", "missing_in_event_time_col"],
 )
-class TestTimeCols(TestData):
+class TestDateCols(TestData):
     """Test cleaning of time columns."""
 
-    def test_clean_time_cols(
+    def test_clean_date_cols(
         self, db_con: duckdb.DuckDBPyConnection, corrupted_column: str, missing_rows_are_valid: bool, date_types: type
     ) -> None:
-        """Test cleaning of key columns.
+        """Test cleaning of date columns.
 
         Test case is inspired by partnership file, which records one partnership
         per row, with end and start date. The test config is for extracting the
         start event. Here, missing rows are valid for the end date, but not
         for the start date column.
         """
-        # TODO: parameterize? use also string time columns?
         data_dict = {
             "PERSON": self.make_identifiers().astype(np.int64),
-            "START": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
-            "END": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
+            "START_DATE": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(
+                date_types
+            ),
+            "END_DATE": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(
+                date_types
+            ),
         }
 
-        missing_value = 888888888
+        date_length = 8  # "YYYYMMDD"
+        cbs_missing = "8" * date_length
+        missing_values = [int(cbs_missing)] if date_types is int else [cbs_missing, "-" * date_length]
 
         data_dict[corrupted_column] = self.corrupt(
             x=data_dict[corrupted_column],
-            inject=[missing_value],
+            inject=missing_values,
             size=int(0.2 * self.sample_size),
             valid=missing_rows_are_valid,
         )
@@ -778,12 +782,15 @@ class TestTimeCols(TestData):
         config_for_start_event = SilverConfig(
             primary_key={"person": "PERSON"},
             event_name="partnership",
-            time_cols=["START", "END"],
-            event_time_col="START",
-            event_time_col_fmt="%Y%m%d",
-            custom_missing={corrupted_column: [missing_value]},
+            date_cols=["START_DATE", "END_DATE"],
+            event_date_col="START_DATE",
+            date_col_fmt="%Y%m%d",
+            custom_missing={corrupted_column: [cbs_missing]},
         )
-        output = clean_date_columns(rel, rel, config_for_start_event)
-
+        col_meta = [
+            make_column_meta("START_DATE", None),
+            make_column_meta("END_DATE", None),
+        ]
+        output = clean_date_columns(rel, rel, config_for_start_event, col_meta)
         assert output.shape[0] == self.validity_mask.sum(), "Handles missing rows incorrectly."
-        assert output.types == [BIGINT, TIMESTAMP, TIMESTAMP], "Returns incorrect column types."
+        assert output.types == [BIGINT, DATE, DATE], "Returns incorrect column types."

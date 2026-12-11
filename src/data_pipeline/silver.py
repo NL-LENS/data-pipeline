@@ -11,12 +11,12 @@ from typing import Self
 import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
-from data_pipeline.column_cleaner import DATE_POLICY
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY
 from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnType
+from data_pipeline.column_cleaner import date_policy_with_missing
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -125,7 +125,7 @@ class SilverConfig:
     custom_missing
         Declare custom missings values per column. Mapping of key-value pairs, where
         keys are column names in the bronze file, and values is a list of missingness
-        indicator, such as 888888888.
+        indicator, such as 88888888.
 
 
     Notes
@@ -187,7 +187,7 @@ class SilverConfig:
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
         self.primary_key = PrimaryKeyColumn.from_dict(primary_key)
         self.secondary_keys = SecondaryKeyColumn.from_dict(secondary_keys)
-        self.custom_missing = custom_missing
+        self.custom_missing = {} if custom_missing is None else custom_missing
 
     @property
     def bronze_primary_key_columns(self) -> list[str]:
@@ -348,16 +348,55 @@ def clean_key_columns(
 
 
 def clean_date_columns(
-    rel: DuckDBPyRelation,  # noqa: ARG001
-    full_table_rel: DuckDBPyRelation,  # noqa: ARG001
-    config: SilverConfig,  # noqa: ARG001
+    rel: DuckDBPyRelation,
+    full_table_rel: DuckDBPyRelation,
+    config: SilverConfig,
+    col_meta: list[SavColumnMeta],
 ) -> DuckDBPyRelation:
-    """Clean time columns.
+    """Clean date columns.
 
-    FIXME: finish docstring
+    Missing values found with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`,
+    following :py:func:`~data_pipeline.column_cleaner.date_policy_with_missing` for all
+    date columns in the config.
+    Missing values are computed on the whole bronze file, so that
+    filtering rows cannot change the type of an attribute.
+    The config further defines the datetime format to apply to all columns,
+    and values declared as custom missing are converted to NULL.
+
+    Parameters
+    ----------
+    rel
+        Relation with the rows to clean, which go on to silver. In :py:func:`convert_to_silver`,
+        these are the rows of the bronze file that pass `filter_col` of the config, have a valid
+        event date and do not miss their primary key, without the columns in `cols_to_drop`. Its
+        NOTE attributes are set to NULL where missing and cast.
+    full_table_rel
+        Relation with all rows of the bronze file, before any row is filtered or dropped. It is
+        only read, to find the missing values and types of the NOTE attributes, so that these do
+        not depend on which rows `rel` holds. Must have the NOTE attributes, with the same types
+        as in `rel`.
+    config
+        The silver processing configuration.
+    cols_meta
+        Metadata of the columns to be processed.
+
+    Returns
+    -------
+    DuckDBPyRelation
+        The relation with all date columns cleaned.
     """
-    policy = DATE_POLICY  # noqa: F841
-    raise NotImplementedError
+    if config.event_date_col is None or config.date_col_fmt is None:
+        raise ValueError  # TODO: task for config validation
+
+    policies = {
+        meta.variable: date_policy_with_missing(config.date_col_fmt, config.custom_missing.get(meta.variable, None))
+        for meta in col_meta
+    }
+    cleaner = ColumnCleaner(
+        rel, col_meta, policies, drop_rows_columns=[config.event_date_col], stats_rel=full_table_rel
+    )
+    rel, _ = cleaner.run()
+    return rel
 
 
 # AI-generated (Claude Opus 5.5)
@@ -551,6 +590,13 @@ def convert_to_silver(
 
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")
+
+    if config.date_convertible_cols:
+        date_cols_meta = [
+            SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
+            for col in config.date_convertible_cols
+        ]
+        rel = clean_date_columns(rel, full_table_rel, config, date_cols_meta)
 
     columns = rel.columns
     attribute_columns = filterfalse(

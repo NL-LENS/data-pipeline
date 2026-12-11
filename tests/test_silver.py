@@ -14,6 +14,8 @@ import polars.testing
 import pyreadstat
 import pytest
 from _duckdb import DuckDBPyConnection
+from duckdb.sqltypes import DATE
+from duckdb.sqltypes import VARCHAR
 from data_pipeline import silver_schema
 from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import ingest_source
@@ -105,18 +107,17 @@ config_with_string_secondary_key = SilverConfig(
 @pytest.mark.parametrize(
     ("config", "expected_primary_key_type", "expected_relations_type"),
     [
-        pytest.param(
-            config_with_existing_time_col, "bigint", "integer", marks=pytest.mark.xfail(reason="refactor in progress")
-        ),
+        (config_with_existing_time_col, "bigint", "integer"),
         (config_without_existing_time_col, "bigint", "integer"),
-        pytest.param(
+        (
             config_with_composite_primary_key,
             "struct",
             "integer",
-            marks=pytest.mark.xfail(reason="refactor in progress"),
         ),
-        pytest.param(
-            config_without_dropping_cols, "struct", "integer", marks=pytest.mark.xfail(reason="refactor in progress")
+        (
+            config_without_dropping_cols,
+            "struct",
+            "integer",
         ),
         (config_with_string_primary_key, "varchar", "integer"),
         (config_with_string_secondary_key, "bigint", "struct"),
@@ -146,10 +147,10 @@ class TestSilver(TestData):
     key_types: ClassVar[dict[str, str]] = {
         "RINPERSOON": "BIGINT",
         "RINPERSOONS": "ENUM('R', 'not_R')",
-        "ALNUM_ID": "VARCHAR",
+        "ALNUM_ID": str(VARCHAR),
     }
     # Attributes with non-numeric strings, which are kept as VARCHAR in NOTE
-    string_attributes: ClassVar[frozenset[str]] = frozenset({"ALNUM_ID", "TIME2"})
+    string_attributes: ClassVar[frozenset[str]] = frozenset({"ALNUM_ID"})
     # Checks of the fraction of NULLs in NOTE attributes, given the missing values injected in bronze
     note_null_frac_checks: ClassVar[dict[str, Callable[[float], bool]]] = {
         "CONTINUOUS_ATTR1": lambda x: x > 0,
@@ -421,7 +422,8 @@ class TestSilver(TestData):
     # AI-edited (Claude Opus 5.5): expected_relations_type, checks of string and missing values, and column names
     # taken from the config, silver_schema and the declarations of the bronze data
     @pytest.mark.usefixtures("metadata_db")
-    def test_convert_to_silver(  # noqa: PLR0913, PLR0917
+    def test_convert_to_silver(  # noqa: PLR0913, PLR0917, C901, PLR0915
+        # https://github.com/NL-LENS/data-pipeline/issues/133
         self,
         db_con: DuckDBPyConnection,
         db_file: Path,
@@ -519,7 +521,12 @@ class TestSilver(TestData):
         # non-numeric string attributes are kept as VARCHAR
         note_types = dict(zip(fields, types, strict=True))
         for col in self.string_attributes & expected_fields:
-            assert note_types[col] == "VARCHAR", f"String attribute {col} should be VARCHAR"
+            assert note_types[col] == VARCHAR, f"String attribute {col} should be {VARCHAR}"
+
+        date_cols_in_note = [col for col in config.date_cols if col != config.event_date_col]
+        if date_cols_in_note:
+            for col in date_cols_in_note:
+                assert note_types[col] == DATE, f"Declared time attribute {col} should be {DATE}"
 
         for col, comparison_func in self.note_null_frac_checks.items():
             if col not in expected_fields:

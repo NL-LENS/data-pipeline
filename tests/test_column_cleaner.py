@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
 from duckdb.sqltypes import BIGINT
-from duckdb.sqltypes import TIMESTAMP
+from duckdb.sqltypes import DATE
 from data_pipeline.column_cleaner import APPROX_SD
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import N_SIGMA
@@ -787,7 +787,10 @@ class TestDateCols(TestData):
             date_col_fmt="%Y%m%d",
             custom_missing={corrupted_column: [cbs_missing]},
         )
-        output = clean_date_columns(rel, rel, config_for_start_event)
-
+        col_meta = [
+            make_column_meta("START_DATE", None),
+            make_column_meta("END_DATE", None),
+        ]
+        output = clean_date_columns(rel, rel, config_for_start_event, col_meta)
         assert output.shape[0] == self.validity_mask.sum(), "Handles missing rows incorrectly."
-        assert output.types == [BIGINT, TIMESTAMP, TIMESTAMP], "Returns incorrect column types."
+        assert output.types == [BIGINT, DATE, DATE], "Returns incorrect column types."

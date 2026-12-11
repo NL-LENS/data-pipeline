@@ -254,6 +254,7 @@ class TestSilver(TestData):
             ref_period=datetime(self.bronze_ref_year, 1, 1, tzinfo=UTC),
             version=None,
             bronze_path=input_paths["bronze_file"],
+            filename_pattern_recognized=False,
         )
         table = SourceManifest(db_file=db_file)
         table.create_from_record(file_record)
@@ -648,6 +649,7 @@ class TestMakeEventTable(TestData):
             ref_period=datetime(2024, 1, 1, tzinfo=UTC),
             version=None,
             bronze_path=Path("something"),
+            filename_pattern_recognized=False,
         )
 
     @pytest.mark.parametrize(

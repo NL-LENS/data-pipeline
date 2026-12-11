@@ -46,9 +46,9 @@ config_with_existing_time_col = SilverConfig(
     primary_key={"person": "RINPERSOON"},
     event_name="income",
     filter_col={"RINPERSOONS": "R"},
-    time_cols=["TIME1", "TIME2"],
+    date_cols=["TIME1", "TIME2"],
     drop_cols=["IRRELEVANT_ID"],
-    event_time_col="TIME1",
+    event_date_col="TIME1",
 )
 
 
@@ -57,16 +57,16 @@ config_without_existing_time_col = SilverConfig(
     event_name="income",
     filter_col={"RINPERSOONS": "R"},
     drop_cols=["IRRELEVANT_ID"],
-    apply_event_time="01-01",
+    apply_event_date="01-01",
 )
 
 
 config_with_composite_primary_key = SilverConfig(
     primary_key={"person": ["RINPERSOON", "RINPERSOONS"]},
     event_name="income",
-    time_cols=["TIME1", "TIME2"],
+    date_cols=["TIME1", "TIME2"],
     drop_cols=["IRRELEVANT_ID"],
-    event_time_col="TIME1",
+    event_date_col="TIME1",
 )
 
 
@@ -75,8 +75,8 @@ config_with_composite_primary_key = SilverConfig(
 config_without_dropping_cols = SilverConfig(
     primary_key={"person": ["RINPERSOON", "RINPERSOONS"]},
     event_name="income",
-    time_cols=["TIME1"],
-    event_time_col="TIME1",
+    date_cols=["TIME1"],
+    event_date_col="TIME1",
 )
 
 
@@ -86,7 +86,7 @@ config_with_string_primary_key = SilverConfig(
     event_name="income",
     filter_col={"RINPERSOONS": "R"},
     drop_cols=["IRRELEVANT_ID", "RINPERSOON"],
-    apply_event_time="01-01",
+    apply_event_date="01-01",
 )
 
 
@@ -97,7 +97,7 @@ config_with_string_secondary_key = SilverConfig(
     filter_col={"RINPERSOONS": "R"},
     secondary_keys={"school": "ALNUM_ID"},
     drop_cols=["IRRELEVANT_ID"],
-    apply_event_time="01-01",
+    apply_event_date="01-01",
 )
 
 
@@ -222,7 +222,7 @@ class TestSilver(TestData):
             x=data_dict["RINPERSOONS"], inject=["not_R"], size=int(0.05 * self.sample_size), valid=rinpersoons_valid
         )
 
-        if config.event_time_col:
+        if config.event_date_col:
             data_dict |= {
                 "TIME1": self.random_dates().astype(str),
                 "TIME2": self.random_dates().astype(str),
@@ -449,10 +449,10 @@ class TestSilver(TestData):
         bronze_df = pl.read_parquet(input_paths["bronze_file"])
         expected_df = bronze_df.filter(self.validity_mask == 1)
 
-        if config.event_time_col:
-            event_time = pl.col(config.event_time_col).str.to_date(config.event_time_col_fmt)
+        if config.event_date_col:
+            event_time = pl.col(config.event_date_col).str.to_date(config.date_col_fmt)
         else:
-            event_time = pl.lit(f"{self.bronze_ref_year}-{config.apply_event_time}").str.to_date()
+            event_time = pl.lit(f"{self.bronze_ref_year}-{config.apply_event_date}").str.to_date()
         expected_df = expected_df.with_columns(event_time.alias(silver_schema.TIME_COLUMN))
 
         # cast the primary key columns to their types in silver, so that the rows sort as in silver
@@ -509,8 +509,8 @@ class TestSilver(TestData):
             *config.bronze_secondary_key_columns,
             *config.cols_to_drop,
         }
-        if config.event_time_col:
-            non_note_columns.add(config.event_time_col)
+        if config.event_date_col:
+            non_note_columns.add(config.event_date_col)
         expected_fields = set(bronze_df.columns) - non_note_columns
 
         fields, types = get_struct_fields_and_types(rel, silver_schema.NOTE_COLUMN)
@@ -551,7 +551,7 @@ def test_clean_note_columns_keeps_large_integers(
     """Integers above 2**24, which 32-bit floats round, keep their exact value."""
     values = pl.Series("ATTR", [20150131, 100000001, 100000002, 100000003]).cast(dtype)
     rel = db_con.from_arrow(values.to_frame().to_arrow())
-    config = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01")
+    config = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01")
 
     result, _ = clean_note_columns(rel, rel, config, [make_column_meta("ATTR", value_labels)])
 
@@ -562,7 +562,7 @@ def test_clean_note_columns_keeps_large_integers(
 def test_clean_key_columns_rejects_temporal_key(db_con: DuckDBPyConnection):
     """A date key raises an error, rather than being left out of the result."""
     rel = db_con.sql("SELECT DATE '2000-01-01' AS DATE_KEY, 1 AS ATTR")
-    config = SilverConfig(primary_key={"person": "DATE_KEY"}, event_name="event", apply_event_time="01-01")
+    config = SilverConfig(primary_key={"person": "DATE_KEY"}, event_name="event", apply_event_date="01-01")
     with pytest.raises(RuntimeError, match="DATE_KEY"):
         clean_key_columns(rel, rel, config, [make_column_meta("DATE_KEY", None)])
 
@@ -619,7 +619,7 @@ class TestTemporalAttributes(TestData):
             source_path=tmp_path,
             source_filename=self.source_filename,
             dest_path=dest_path,
-            config=SilverConfig(primary_key={"person": "RINPERSOON"}, event_name="event", apply_event_time="01-01"),
+            config=SilverConfig(primary_key={"person": "RINPERSOON"}, event_name="event", apply_event_date="01-01"),
         )
 
         # both are ordered by RINPERSOON, which is unique
@@ -691,9 +691,9 @@ class TestMakeEventTable(TestData):
         config = SilverConfig(
             primary_key={"person": "PERSON"},
             event_name="income",
-            time_cols=["TIME1"],
+            date_cols=["TIME1"],
             secondary_keys=secondary_key_config,
-            event_time_col="TIME1",
+            event_date_col="TIME1",
         )
 
         rel = db_con.from_arrow(pl.DataFrame(data_dict).to_arrow())

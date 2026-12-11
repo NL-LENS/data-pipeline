@@ -50,6 +50,8 @@ class FileMetaRecord(DuckDBRecord):
         If available, the date and time of the reference period. See :func:`~data_pipeline.metadata.parse_filename`.
     version
         If available, the integer version number. See :func:`~data_pipeline.metadata.parse_filename`.
+    filename_pattern_recognized:
+        Whether the filename matched a supported layout.
     bronze_path:
         If ingested, the path to the bronze parquet file.
     schema_hash:
@@ -57,8 +59,6 @@ class FileMetaRecord(DuckDBRecord):
         of the pyreadstat schema. Requires HUGEINT (INT128).
     ingested_at:
         If ingested, the date and time of ingestion.
-    filename_pattern_recognized:
-        Required keyword indicating whether the filename matched a supported layout.
 
     Example
     -------
@@ -75,10 +75,10 @@ class FileMetaRecord(DuckDBRecord):
     file_size: float
     ref_period: datetime | None
     version: int | None
+    filename_pattern_recognized: bool
     bronze_path: Path | None = None
     schema_hash: DuckDBBigInt | None = None
     ingested_at: datetime | None = None
-    filename_pattern_recognized: bool = field(kw_only=True)
 
 
 @dataclass

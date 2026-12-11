@@ -181,9 +181,6 @@ class TestSilver(TestData):
             Silver config with information whether the user defines a event time
             column or whether it's taken from the bronze data.
         """
-        self.validity_mask = np.ones(self.sample_size, dtype=bool)
-
-        """Create .parquet of bronze."""
         data_dict = {
             "RINPERSOON": self.make_identifiers(),
             "RINPERSOONS": self.make_categorical(["R"], [1]),

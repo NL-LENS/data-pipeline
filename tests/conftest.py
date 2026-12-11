@@ -35,8 +35,13 @@ class TestData:
     """Base class for creating test data frames."""
 
     sample_size: int = 100_000
-    validity_mask: np.ndarray = np.ones(100_000)
-    rng: np.random._generator.Generator = np.random.default_rng(1234)
+    seed: int = 1234
+
+    @pytest.fixture(autouse=True)
+    def _setup(self) -> None:
+        """Make setup for tests."""
+        self.rng: np.random._generator.Generator = np.random.default_rng(self.seed)
+        self.invalid_idx: list[np.ndarray] = []
 
     def make_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
         """Create an array of identifiers in string format.
@@ -116,7 +121,7 @@ class TestData:
         missing_idx = self.rng.choice(np.arange(self.sample_size), size, replace=False)
         x[missing_idx] = self.rng.choice(inject, size, p=probs)
         if not valid:
-            self.validity_mask[missing_idx] = 0
+            self.invalid_idx.append(missing_idx)
         return x
 
     @pytest.fixture
@@ -135,3 +140,16 @@ class TestData:
         time_deltas = np.array(int_deltas, dtype=np.timedelta64)
 
         return dates + time_deltas
+
+    @property
+    def n_invalid(self) -> int:
+        """Number of invalid rows."""
+        return 0 if not self.invalid_idx else np.unique(np.concatenate(self.invalid_idx)).size
+
+    @property
+    def validity_mask(self) -> np.ndarray:
+        """Boolean mask of valid indexes."""
+        mask = np.ones(self.sample_size, dtype=bool)
+        if self.invalid_idx:
+            mask[np.unique(np.concatenate(self.invalid_idx))] = False
+        return mask

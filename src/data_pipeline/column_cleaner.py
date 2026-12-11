@@ -202,9 +202,10 @@ class CleaningPolicy:
         :py:class:`ColumnCleaner`. For NOTE attributes, value labels name the categories of a
         categorical column, such as ``{1: "Man", 2: "Vrouw"}``, and declare missing values in a
         continuous one, such as ``{99999999: "Onbekend"}`` for an income.
-    continuous_cast
-        SQL template that casts a value of a continuous column, with ``{}`` for the value,
-        such as ``"CAST({} AS BIGINT)"``.
+    cast_sql:
+        SQL template that casts a value of a continuous or date column,
+        with ``{}`` for the values. Examples: ``"CAST({} AS BIGINT)"``
+        or ``"strptime({}::VARCHAR, '{}')::DATE"``
     enum_categorical
         Whether a categorical column is cast to an ENUM of its values, such as
         ``ENUM('B', 'R')`` for RINPERSOONS. Otherwise, it keeps its type.
@@ -217,7 +218,7 @@ class CleaningPolicy:
     detect_missing: bool
     numeric_pattern: str
     labels_missing_if_continuous: bool
-    continuous_cast: str
+    cast_sql: str
     enum_categorical: bool
     allow_temporal: bool
 
@@ -227,7 +228,7 @@ KEY_POLICY = CleaningPolicy(
     detect_missing=True,
     numeric_pattern=INTEGER_PATTERN,
     labels_missing_if_continuous=False,
-    continuous_cast="CAST({} AS BIGINT)",
+    cast_sql="CAST({} AS BIGINT)",
     enum_categorical=True,
     allow_temporal=False,
 )
@@ -243,7 +244,7 @@ NOTE_POLICY = CleaningPolicy(
     detect_missing=False,
     numeric_pattern=NUMERIC_PATTERN,
     labels_missing_if_continuous=True,
-    continuous_cast="TRY_CAST({} AS DOUBLE)",
+    cast_sql="TRY_CAST({} AS DOUBLE)",
     enum_categorical=False,
     allow_temporal=True,
 )
@@ -915,11 +916,13 @@ class ColumnCleaner:
         RuntimeError
             If a column is a date, time or timestamp, which its policy does not allow.
         """
-        columns = self.profile()
-        self.find_missing(columns)
-        report = self.report(columns)
+        column_profiles = self.profile()
+        self.find_missing(column_profiles)
+        report = self.report(column_profiles)
 
-        select = [f"{columns[col].cleaned} AS {col}" if col in columns else col for col in self.rel.columns]
+        select = [
+            f"{column_profiles[col].cleaned} AS {col}" if col in column_profiles else col for col in self.rel.columns
+        ]
         rel = self.rel.select(", ".join(select))
         if len(self.drop_rows_columns) > 0:
             rel = rel.filter(" AND ".join(f"{col} IS NOT NULL" for col in self.drop_rows_columns))
@@ -949,11 +952,11 @@ class ColumnCleaner:
             If a column is a date, time or timestamp, which its policy does not allow.
         """
         col_types = dict(zip(self.stats_rel.columns, self.stats_rel.types, strict=True))
-        columns = {
+        column_profiles = {
             meta.variable: ColumnProfile(meta, str(col_types[meta.variable]), self.policies[meta.variable])
             for meta in self.col_meta
         }
-        for column in columns.values():
+        for column in column_profiles.values():
             if column.is_temporal and not column.policy.allow_temporal:
                 msg = (
                     f"Column {column.name} is a date, time or timestamp, and cannot be used as a "
@@ -961,7 +964,7 @@ class ColumnCleaner:
                 )
                 raise RuntimeError(msg)
 
-        for column in columns.values():
+        for column in column_profiles.values():
             if column.is_temporal:
                 continue
             if column.policy.detect_missing:
@@ -974,9 +977,9 @@ class ColumnCleaner:
             values = rel.aggregate(", ".join(query for _, query in queries)).fetchall()[0]
             for (field_name, _), value in zip(queries, values, strict=True):
                 setattr(column, field_name, value)
-        return columns
+        return column_profiles
 
-    def find_missing(self, columns: dict[str, ColumnProfile]) -> None:
+    def find_missing(self, column_profiles: dict[str, ColumnProfile]) -> None:
         """List the missing values of each column, and count its other values for its type.
 
         Runs one query over the distinct values of each column that needs them, see
@@ -986,7 +989,7 @@ class ColumnCleaner:
         if the policy says so for a continuous column, the labelled values. For such a column
         that is VARCHAR, one query looks for a non-numeric value, and stops at the first one.
         """
-        for column in columns.values():
+        for column in column_profiles.values():
             if not column.needs_values:
                 column.missing_values = {} if column.is_temporal else None
                 if column.is_varchar:

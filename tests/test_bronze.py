@@ -300,7 +300,7 @@ class TestBronze(TestData):
     @pytest.mark.usefixtures("metadata_db")
     @mock.patch("data_pipeline.bronze.stream_to_bronze")
     # We don't mock write_column_metadata_to_db because that is where replacement is done
-    def test_ingest_source_twice(
+    def test_ingest_source_twice(  # noqa: PLR0913, PLR0917
         self,
         mock_stream_to_bronze: mock.Mock,
         sav_test_data: pl.DataFrame,
@@ -336,7 +336,7 @@ class TestBronze(TestData):
         assert variables == [("PERSON_ID",), ("WAGE",)], "Column metadata of the old file not replaced."
         assert second_ingest.ingested_at > first_ingest.ingested_at, "Manifest not updated on the second run."
         assert second_ingest.file_size < first_ingest.file_size, "File size not updated on the second run."
-        assert mock_stream_to_bronze.call_count == 2
+        assert mock_stream_to_bronze.call_count == 2  # noqa: PLR2004
 
 
 class TestBuild(TestData):

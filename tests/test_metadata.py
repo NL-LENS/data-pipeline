@@ -15,6 +15,9 @@ from data_pipeline.metadata import filter_list
 from data_pipeline.metadata import parse_filename
 from data_pipeline.metadata import run_init
 from data_pipeline.schemas import FileMetaRecord
+from data_pipeline.schemas import SavColumnMeta
+from data_pipeline.schemas import SavMetaTable
+from data_pipeline.schemas import SourceManifest
 
 
 @pytest.fixture
@@ -235,6 +238,48 @@ def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRe
         expected_name = "source_manifest"
         count = con.execute(f"SELECT COUNT(*) FROM {expected_name}").fetchone()[0]  # noqa: S608
         assert count == len(file_metadata), "Incorrect number of rows"
+
+
+# AI-generated (Claude Opus 5.5)
+def test_run_init_twice(db_file: Path, tmp_path: Path) -> None:
+    """Rerunning init adds new files and updates known ones, keeping the columns set by bronze."""
+    root_dir = tmp_path / "raw"
+    root_dir.mkdir()
+    known_file = root_dir / "INPA2015TABV1.sav"
+    known_file.write_bytes(b"x")
+    run_init(root_dir, db_file)
+
+    # Simulate a bronze run: record the bronze file and the column metadata of the file
+    manifest = SourceManifest(db_file)
+    lookup = {"source_path": root_dir, "source_filename": Path(known_file.name)}
+    ingested = FileMetaRecord.from_table(lookup=lookup, table=manifest)
+    ingested.bronze_path = tmp_path / "bronze" / "INPA2015TABV1.parquet"
+    ingested.ingested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    manifest.update(ingested)
+    column_meta = SavColumnMeta(
+        source_path=root_dir,
+        source_filename=Path(known_file.name),
+        variable="RINPERSOON",
+        original_variable="rinpersoon",
+        readstat_type="string",
+        description=None,
+    )
+    sav_meta = SavMetaTable(db_file)
+    sav_meta.create_from_record(column_meta)
+    sav_meta.insert(column_meta)
+
+    # The known file changes and a new file arrives
+    known_file.write_bytes(b"x" * 1000)
+    (root_dir / "INPA2016TABV1.sav").touch()
+    run_init(root_dir, db_file)
+
+    rerun = FileMetaRecord.from_table(lookup=lookup, table=manifest)
+    assert rerun.file_size > ingested.file_size, "File size of a known file not updated."
+    assert rerun.bronze_path == ingested.bronze_path, "bronze_path of a known file not kept."
+    assert rerun.ingested_at == ingested.ingested_at, "ingested_at of a known file not kept."
+    with duckdb.connect(db_file, read_only=True) as con:
+        filenames = con.sql("SELECT source_filename FROM source_manifest ORDER BY source_filename").fetchall()
+    assert filenames == [("INPA2015TABV1.sav",), ("INPA2016TABV1.sav",)], "New file not added."
 
 
 @mock.patch("data_pipeline.metadata.collect_file_info")

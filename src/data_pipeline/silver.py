@@ -401,7 +401,16 @@ def clean_date_columns(
     cleaner = ColumnCleaner(
         rel, col_meta, policies, drop_rows_columns=[config.event_date_col], stats_rel=full_table_rel
     )
-    rel, _ = cleaner.run()
+    rel, report = cleaner.run()
+    if report.frac_dropped > MAX_FRAC_DROP_DATE_CONVERSION:
+        msg = (
+            f"Date-casting reduced the number of rows by more "
+            f"than {MAX_FRAC_DROP_DATE_CONVERSION * 100}%. Occurred in: {config.event_date_col} to DATE "
+            f"with date format '{config.date_col_fmt}' \n"
+            f"Here is a sample of what {config.event_date_col} looks like "
+            f"in the bronze data:\n {full_table_rel.select(f'{config.event_date_col}').limit(10).pl()}"
+        )
+        raise RuntimeError(msg)
     return rel
 
 

@@ -92,6 +92,12 @@ class BronzeConfig:
     num_processes: int = 1
 
 
+    def __post_init__(self):  # TODO for config validation
+        if self.chunk_size != -1 and not self.chunk_size > 0:
+            msg = f"Chunk size must be > 0 or -1 but was {self.chunk_size}"
+            raise ValueError(msg)
+
+
 def read_sav_meta(file: Path | str) -> pyreadstat.metadata_container:
     """Read metadata from .sav file."""
     _, meta = pyreadstat.read_sav(

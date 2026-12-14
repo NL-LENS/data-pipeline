@@ -4,6 +4,7 @@ import argparse
 import importlib.metadata
 import logging
 from pathlib import Path
+from data_pipeline.bronze import DEFAULT_CHUNKSIZE
 from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import build as build_bronze
 from data_pipeline.metadata import run_init
@@ -37,7 +38,12 @@ def cli_main() -> None:
         "--ref_period", nargs=2, help="Start and end year (both included) of reference to process."
     )
     build_parser.add_argument("--dest_dir", type=Path, help="Path to the processed bronze data.")
-    build_parser.add_argument("--chunk_size", type=int, help="Number of rows to process per chunk.", default=None)
+    build_parser.add_argument(
+        "--chunk_size",
+        type=int,
+        help="Number of rows to process per chunk (default: %(default)s).",
+        default=DEFAULT_CHUNKSIZE,
+    )
     build_parser.add_argument(
         "--num_processes", type=int, help="Number of processes for reading each chunk.", default=1
     )

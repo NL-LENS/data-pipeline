@@ -226,13 +226,20 @@ class SilverConfig:
         return self.event_date_col is not None
 
     @property
-    def date_convertible_cols(self) -> list[str] | None:
+    def declared_date_cols(self) -> list[str]:
         """Return all columns convertible to DATE."""
         if not self.event_date_col:
-            return None
+            return []
         if not self.date_cols:
             return [self.event_date_col]
         return [self.event_date_col, *self.date_cols]
+
+    @property
+    def note_attributes_as_dates(self) -> list[str]:
+        """Return note attributes that are of type DATE."""
+        if not self.date_cols:
+            return []
+        return [col for col in self.date_cols if col != self.event_date_col]
 
 
 def make_event_table(
@@ -591,10 +598,10 @@ def convert_to_silver(
     if len(config.cols_to_drop) > 0:
         rel = rel.select(f"* EXCLUDE ({','.join(config.cols_to_drop)})")
 
-    if config.date_convertible_cols:
+    if config.declared_date_cols:
         date_cols_meta = [
             SavColumnMeta.from_table(lookup=design_lookup | {"variable": col}, table=sav_meta_table)
-            for col in config.date_convertible_cols
+            for col in config.declared_date_cols
         ]
         rel = clean_date_columns(rel, full_table_rel, config, date_cols_meta)
 
@@ -604,6 +611,7 @@ def convert_to_silver(
             col in config.event_idx_columns
             or col in config.bronze_primary_key_columns
             or col in config.bronze_secondary_key_columns
+            or col in config.declared_date_cols
         ),
         columns,
     )
@@ -613,7 +621,9 @@ def convert_to_silver(
     ]
 
     rel, cols_to_attr_type = clean_note_columns(rel, full_table_rel, config, attribute_columns_meta)
-    rel = make_event_table(rel, config, list(cols_to_attr_type.keys()), file_record)
+
+    note_attribute_columns = [*cols_to_attr_type.keys(), *config.note_attributes_as_dates]
+    rel = make_event_table(rel, config, note_attribute_columns, file_record)
 
     rel.to_parquet(str(dest_path))
     con.close()

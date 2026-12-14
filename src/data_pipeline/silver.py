@@ -14,8 +14,8 @@ from data_pipeline import silver_schema
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnType
-from data_pipeline.column_cleaner import date_policy_with_missing
-from data_pipeline.column_cleaner import make_note_cleaning_policy
+from data_pipeline.column_cleaner import make_date_policy
+from data_pipeline.column_cleaner import make_note_policy
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -362,7 +362,7 @@ def clean_date_columns(
     """Clean date columns.
 
     Missing values found with :py:class:`~data_pipeline.column_cleaner.ColumnCleaner`,
-    following :py:func:`~data_pipeline.column_cleaner.date_policy_with_missing` for all
+    following :py:func:`~data_pipeline.column_cleaner.make_date_policy` for all
     date columns in the config.
     Missing values are computed on the whole bronze file, so that
     filtering rows cannot change the type of an attribute.
@@ -395,7 +395,7 @@ def clean_date_columns(
         raise ValueError  # TODO: task for config validation
 
     policies = {
-        meta.variable: date_policy_with_missing(config.date_col_fmt, config.custom_missing.get(meta.variable, None))
+        meta.variable: make_date_policy(config.date_col_fmt, config.custom_missing.get(meta.variable, None))
         for meta in col_meta
     }
     cleaner = ColumnCleaner(
@@ -457,7 +457,7 @@ def clean_note_columns(
     policies = {}
     for col in column_names:
         detect_missing = col in config.detect_missing_cols or col in config.custom_missing
-        policies[col] = make_note_cleaning_policy(detect_missing, config.custom_missing.get(col, None))
+        policies[col] = make_note_policy(detect_missing, config.custom_missing.get(col, None))
 
     rel, report = ColumnCleaner(rel, attribute_columns_meta, policies, stats_rel=full_table_rel).run()
     if report.has_missing:

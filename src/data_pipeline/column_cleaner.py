@@ -24,7 +24,6 @@ import math
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-from dataclasses import replace
 from enum import StrEnum
 from _duckdb import DuckDBPyRelation
 from data_pipeline.duckdb_base import DUCKDB_NUMERIC_TYPES
@@ -258,36 +257,37 @@ ENUM, and a string key is kept as VARCHAR. A key that is a date, time or timesta
 """
 
 
-NOTE_POLICY = CleaningPolicy(
-    kind="NOTE attribute",
-    detect_missing=False,
-    numeric_pattern=NUMERIC_PATTERN,
-    labels_missing_if_continuous=True,
-    cast_sql="TRY_CAST({} AS DOUBLE)",
-    enum_categorical=False,
-    allow_temporal=True,
-)
-"""Policy for NOTE attributes: only NULL, NaN and the labelled values of continuous attributes are missing.
+def make_note_policy(detect_missing: bool = False, custom_missing: list[str | int] | None = None) -> CleaningPolicy:
+    """Create cleaning policy for NOTE attributes.
 
-Continuous attributes are cast to DOUBLE, which represents all integers up to 2**53 exactly.
-FLOAT only does so up to 2**24, and would for instance change the date 20150131 to 20150132.
-Categorical and string attributes keep their type, and so do dates, times and timestamps.
-"""
+    Only NULL, NaN and the labelled values of continuous attributes are missing.
 
+    Parameters
+    ----------
+    detect_missing:
+        Boolean indicating whether missing values should be auto-detected.
+        If True, but missing values are also detected by rules 2 to 5 of
+        :py:class:`ColumnCleaner`. For example, in a column of postcodes such
+        as ``"1234AB"``, the values ``""`` and ``"ONBEKEND"`` become NULL.
+    custom_missing:
+        None, or a list of values (string or integer) indicating missing values for this
+        column. If given, `detect_missing` needs to be True.
 
-NOTE_POLICY_DETECT = replace(NOTE_POLICY, detect_missing=True)
-"""Policy for the NOTE attributes in ``detect_missing_cols`` of :py:class:`~data_pipeline.silver.SilverConfig`.
+    Returns
+    -------
+    A cleaning policy.
 
-As :py:data:`NOTE_POLICY`, but missing values are also detected as for keys, by rules 2 to 5 of
-:py:class:`ColumnCleaner`. For example, in a column of postcodes such as ``"1234AB"``, the values
-``""`` and ``"ONBEKEND"`` become NULL.
-"""
+    Details
+    -------
+    Continuous columns are cast to DOUBLE, which represents all integers up to 2**53 exactly.
+    FLOAT only does so up to 2**24, and would for instance change the date 20150131 to 20150132.
+    Categorical and string attributes keep their type, and so do dates, times and timestamps.
 
+    See Also
+    --------
+    :py:class:`ColumnCleaner`
 
-def make_note_cleaning_policy(
-    detect_missing: bool = False, custom_missing: list[str | int] | None = None
-) -> CleaningPolicy:
-    """TODO. copy from above."""
+    """
     return CleaningPolicy(
         kind="NOTE attribute",
         detect_missing=detect_missing,
@@ -300,8 +300,31 @@ def make_note_cleaning_policy(
     )
 
 
-def date_policy_with_missing(date_fmt: str, custom_missing: list[str | int] | None) -> CleaningPolicy:
-    """Create policy with custom missing."""
+def make_date_policy(date_fmt: str, custom_missing: list[str | int] | None) -> CleaningPolicy:
+    """Return cleaning policy for dates.
+
+    Parameters
+    ----------
+    date_fmt:
+        Format of date values. See py:class:`data_pipeline.silver.SilverConfig`.
+    custom_missing:
+        None, or a list of values (string or integer) indicating missing values for this
+        column. If given, `detect_missing` needs to be True.
+
+    Returns
+    -------
+    A cleaning policy.
+
+    Details
+    -------
+    The policy automatically detects missing values, using :py:data:`INTEGER_PATTERN`
+    as teh numeric pattern.
+
+    See Also
+    --------
+    :py:class:`ColumnCleaner`
+
+    """
     return CleaningPolicy(
         kind="DATE column",
         detect_missing=True,

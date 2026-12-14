@@ -15,13 +15,12 @@ from duckdb.sqltypes import DATE
 from data_pipeline.column_cleaner import APPROX_SD
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import N_SIGMA
-from data_pipeline.column_cleaner import NOTE_POLICY
-from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
 from data_pipeline.column_cleaner import CleaningPolicy
 from data_pipeline.column_cleaner import CleaningReport
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnProfile
 from data_pipeline.column_cleaner import ColumnType
+from data_pipeline.column_cleaner import make_note_policy
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.silver import MAX_FRAC_DROP_MISSING_KEYS
 from data_pipeline.silver import SilverConfig
@@ -44,6 +43,9 @@ CODES = [f"{i:04d}" for i in range(1, 21)]
 
 
 MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01")
+
+NOTE_POLICY = make_note_policy()
+NOTE_POLICY_DETECT = make_note_policy(detect_missing=True)
 
 
 def make_key_relation(con: DuckDBPyConnection, columns: dict[str, list]) -> duckdb.DuckDBPyRelation:

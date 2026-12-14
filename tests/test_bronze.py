@@ -297,6 +297,47 @@ class TestBronze(TestData):
         mock_stream_to_bronze.assert_called_once_with(tmp_path / self.file_in, dest_file, bronze_config)
         mock_write_column_metadata_to_db.assert_called_once_with(db_file, tmp_path, self.file_in)
 
+    @pytest.mark.usefixtures("metadata_db")
+    @mock.patch("data_pipeline.bronze.stream_to_bronze")
+    # We don't mock write_column_metadata_to_db because that is where replacement is done
+    def test_ingest_source_twice(
+        self,
+        mock_stream_to_bronze: mock.Mock,
+        sav_test_data: pl.DataFrame,
+        sav_file: Path,
+        bronze_config: BronzeConfig,
+        db_file: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Ingesting a file again replaces its column metadata and updates the manifest."""
+        source_manifest = SourceManifest(db_file=db_file)
+        lookup = {"source_path": tmp_path, "source_filename": self.file_in}
+        ingest_args = {
+            "source_manifest": source_manifest,
+            "source_path": tmp_path,
+            "source_filename": self.file_in,
+            "dest_file": tmp_path / self.file_out,
+            "config": bronze_config,
+        }
+        ingest_source(**ingest_args)
+        first_ingest = FileMetaRecord.from_table(lookup=lookup, table=source_manifest)
+
+        # The same file is delivered again, with fewer columns
+        pyreadstat.write_sav(sav_test_data.select("person_id", "wage"), str(sav_file))
+        ingest_source(**ingest_args)
+        second_ingest = FileMetaRecord.from_table(lookup=lookup, table=source_manifest)
+
+        with duckdb.connect(db_file, read_only=True) as con:
+            variables = con.execute(
+                "SELECT variable FROM sav_meta WHERE source_filename = ? ORDER BY variable",
+                [str(self.file_in)],
+            ).fetchall()
+
+        assert variables == [("PERSON_ID",), ("WAGE",)], "Column metadata of the old file not replaced."
+        assert second_ingest.ingested_at > first_ingest.ingested_at, "Manifest not updated on the second run."
+        assert second_ingest.file_size < first_ingest.file_size, "File size not updated on the second run."
+        assert mock_stream_to_bronze.call_count == 2
+
 
 class TestBuild(TestData):
     """Test bronze build."""

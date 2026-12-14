@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import fields
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -187,6 +188,45 @@ class TestDuckDBTable:
             record.ref_period.minute,
         )
         assert time_data[0] == expected_time_data, "Round-trip py-DuckDB-py fails for time data"
+
+    def test_replace_many(self, record: RecordForTesting, db_table: TableForTesting) -> None:
+        """Test that inserting or replacing many records works."""
+        record_stable = replace(record, path_name = Path("/some_other/path"))
+        record_replace = replace(record, path_name = Path("/some_new/path"))
+
+        db_table.create_from_record(record)
+        db_table.insert_many([record, record_stable])
+        lookup = {"path_name": record.path_name}
+        db_table.replace_many(lookup, [record_replace])
+
+        result_stable = RecordForTesting.from_table(
+            lookup=record_stable.key_attributes,
+            table=db_table,
+        )
+        result_replace = RecordForTesting.from_table(
+            lookup=record_replace.key_attributes,
+            table=db_table,
+        )
+
+        assert result_stable == record_stable, "Record not in lookup was modified"
+        assert result_replace == record_replace, "Record in lookup was not modified"
+
+        # Check that old record has been deleted
+        with pytest.raises(RuntimeError, match="No records"):
+            RecordForTesting.from_table(
+                lookup=record.key_attributes,
+                table=db_table,
+            )
+
+    def test_replace_many_duplicated_key_raises_error(
+        self, record: RecordForTesting, db_table: TableForTesting
+    ) -> None:
+        """Test that replacing duplicated keys raises an error."""
+        db_table.create_from_record(record)
+        lookup = {"path_name": record.path_name}
+        with pytest.raises(RuntimeError, match="rolling back"):
+            # Use same record twice to duplicate key
+            db_table.replace_many(lookup, [record, record])
 
     def test_read(self, record: RecordForTesting, db_table: TableForTesting) -> None:
         """Test reading a single record from the table."""

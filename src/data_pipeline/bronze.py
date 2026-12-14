@@ -220,12 +220,14 @@ def _read_sav_chunk(
 
 
 def write_column_metadata_to_db(db_file: Path | str, source_path: Path, source_filename: Path | str) -> None:
-    """Parse table metadata and write to database."""
+    """Parse table metadata and add to/replace in database."""
     sav_column_meta = parse_sav_meta(source_path, source_filename)
 
     table = SavMetaTable(db_file)
     table.create_from_record(sav_column_meta[0])
-    table.insert_many(sav_column_meta)
+    lookup = {"source_path": Path(source_path), "source_filename": Path(source_filename)}
+    # Adds or replaces
+    table.replace_many(lookup, sav_column_meta)
 
 
 def ingest_source(
@@ -240,7 +242,7 @@ def ingest_source(
     The function does 3 things:
         - Process .sav file into bronze parquet.
         - Update the file metadata in the database.
-        - Adds or updates the schema metadata in the database.
+        - Adds or replaces the schema metadata in the database.
 
     Arguments
     ---------
@@ -280,8 +282,6 @@ def ingest_source(
     source_manifest.update(file_metadata)
 
     # Create table metadata
-    # TODO: this creates duplicates because pre-existing data with same FK are not removed,
-    # and no primary key constraint is in place.
     write_column_metadata_to_db(source_manifest.db_file, source_path, source_filename)
     logger.info("Done.")
 

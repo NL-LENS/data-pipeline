@@ -520,6 +520,43 @@ class DuckDBTable:
                 values_to_insert,
             )
 
+    def replace_many(self, lookup: dict[str, Any], records: Iterable[DuckDBRecord]) -> None:
+        """Replace the rows that match a column lookup.
+
+        First deletes rows that will be replaced, then inserts new records. If the delete or the insert fails, the
+        table is left unchanged.
+
+        Arguments
+        ---------
+        lookup : dict
+            Key-value pairs where keys are columns and values are the column values. Matched for replacing records.
+        records : Iterable
+            Iterable of :class:`DuckDBRecord` objects.
+
+        Raises
+        ------
+        RuntimeError
+            When the delete or insert fails. Propagates the exception from DuckDB.
+
+        """
+        lookup_cast = sql_dict_factory(lookup.items())
+        where_params = where_query_params(lookup_cast)
+        values_to_insert = [list(r.as_dict().values()) for r in records]
+        insert_params = make_insert_params(values_to_insert[0])
+        table = quote_identifier(self.table_name)
+
+        with duckdb.connect(self.db_file) as con:
+            con.begin()
+            try:
+                con.execute(f"DELETE FROM {table} WHERE {where_params}", list(lookup_cast.values()))  # noqa: S608
+                con.executemany(f"INSERT INTO {table} VALUES ({insert_params})", values_to_insert)  # noqa: S608
+            except Exception as exc:
+                con.rollback()
+                msg = "Could not replace or insert values; rolling back"
+                # We raise from exception to catch the DuckDB exception in error message
+                raise RuntimeError(msg) from exc
+            con.commit()
+
     def read(self, lookup: dict[str, Any], column_types: dict[str, type]) -> dict[str, Any]:
         """Read one record from table.
 

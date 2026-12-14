@@ -3,6 +3,7 @@
 import logging
 import math
 from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 import duckdb
 import numpy as np
@@ -737,7 +738,11 @@ class TestNoteColumns(TestData):
             clean_note_columns(rel, rel, config, [make_column_meta("X", None)])
 
 
-@pytest.mark.parametrize("date_types", [int, str], ids=["integer", "string"])
+@pytest.mark.parametrize(
+    ("date_types", "date_fmt"),
+    [(int, "YYYYMMDD"), (str, "YYYYMMDD"), (str, "YYYY-MM-DD")],
+    ids=["integer", "string", "string-with-dash"],
+)
 @pytest.mark.parametrize(
     ("corrupted_column", "missing_rows_are_valid"),
     [("END_DATE", True), ("START_DATE", False)],
@@ -746,8 +751,24 @@ class TestNoteColumns(TestData):
 class TestDateCols(TestData):
     """Test cleaning of time columns."""
 
+    date_type_mapping: Mapping[str, str] = {
+        "YYYYMMDD": "%Y%m%d",
+        "YYYY-MM-DD": "%Y-%m-%d",
+    }
+
+    def _make_date_col(self, date_fmt: str, date_types: type) -> np.ndarray:
+        dates = pl.Series(self.random_dates().astype(str))
+        if date_fmt == "YYYYMMDD":
+            dates = dates.str.replace_all("-", "")
+        return np.array(dates).astype(date_types)
+
     def test_clean_date_cols(
-        self, db_con: duckdb.DuckDBPyConnection, corrupted_column: str, missing_rows_are_valid: bool, date_types: type
+        self,
+        db_con: duckdb.DuckDBPyConnection,
+        corrupted_column: str,
+        missing_rows_are_valid: bool,
+        date_types: type,
+        date_fmt: str,
     ) -> None:
         """Test cleaning of date columns.
 
@@ -758,15 +779,11 @@ class TestDateCols(TestData):
         """
         data_dict = {
             "PERSON": self.make_identifiers().astype(np.int64),
-            "START_DATE": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(
-                date_types
-            ),
-            "END_DATE": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(
-                date_types
-            ),
+            "START_DATE": self._make_date_col(date_fmt, date_types),
+            "END_DATE": self._make_date_col(date_fmt, date_types),
         }
 
-        date_length = 8  # "YYYYMMDD"
+        date_length = len(date_fmt)
         cbs_missing = "8" * date_length
         missing_values = [int(cbs_missing)] if date_types is int else [cbs_missing, "-" * date_length]
 
@@ -784,7 +801,7 @@ class TestDateCols(TestData):
             event_name="partnership",
             date_cols=["START_DATE", "END_DATE"],
             event_date_col="START_DATE",
-            date_col_fmt="%Y%m%d",
+            date_col_fmt=self.date_type_mapping[date_fmt],
             custom_missing={corrupted_column: [cbs_missing]},
         )
         col_meta = [

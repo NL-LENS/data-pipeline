@@ -284,6 +284,22 @@ As :py:data:`NOTE_POLICY`, but missing values are also detected as for keys, by 
 """
 
 
+def make_note_cleaning_policy(
+    detect_missing: bool = False, custom_missing: list[str | int] | None = None
+) -> CleaningPolicy:
+    """TODO. copy from above."""
+    return CleaningPolicy(
+        kind="NOTE attribute",
+        detect_missing=detect_missing,
+        numeric_pattern=NUMERIC_PATTERN,
+        labels_missing_if_continuous=True,
+        cast_sql="TRY_CAST({} AS DOUBLE)",
+        enum_categorical=False,
+        allow_temporal=True,
+        custom_missing=custom_missing,
+    )
+
+
 def date_policy_with_missing(date_fmt: str, custom_missing: list[str | int] | None) -> CleaningPolicy:
     """Create policy with custom missing."""
     return CleaningPolicy(

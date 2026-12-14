@@ -12,11 +12,10 @@ import duckdb
 from _duckdb import DuckDBPyRelation
 from data_pipeline import silver_schema
 from data_pipeline.column_cleaner import KEY_POLICY
-from data_pipeline.column_cleaner import NOTE_POLICY
-from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnType
 from data_pipeline.column_cleaner import date_policy_with_missing
+from data_pipeline.column_cleaner import make_note_cleaning_policy
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.schemas import SavMetaTable
@@ -449,13 +448,17 @@ def clean_note_columns(
     ValueError
         If a column in `detect_missing_cols` of the config is not a NOTE attribute.
     """
-    names = [meta.variable for meta in attribute_columns_meta]
-    unknown = sorted(set(config.detect_missing_cols) - set(names))
+    column_names = [meta.variable for meta in attribute_columns_meta]
+    unknown = sorted(set(config.detect_missing_cols) - set(column_names))
     if len(unknown) > 0:
         msg = f"Columns in detect_missing_cols are not NOTE attributes: {', '.join(unknown)}. Check the config."
         raise ValueError(msg)
 
-    policies = {name: NOTE_POLICY_DETECT if name in config.detect_missing_cols else NOTE_POLICY for name in names}
+    policies = {}
+    for col in column_names:
+        detect_missing = col in config.detect_missing_cols or col in config.custom_missing
+        policies[col] = make_note_cleaning_policy(detect_missing, config.custom_missing.get(col, None))
+
     rel, report = ColumnCleaner(rel, attribute_columns_meta, policies, stats_rel=full_table_rel).run()
     if report.has_missing:
         logger.debug("Missing values in NOTE attributes.\n%s", report)

@@ -689,6 +689,40 @@ class TestNoteColumns(TestData):
         assert [row[0] for row in result.select("CONT").fetchall()] == [*NUMERIC_IDS, None]
         assert [row[0] for row in result.select("CAT").fetchall()] == [*([1.0, 2.0] * 10), 99.0]
 
+    # AI-generated (Kimi K3)
+    @pytest.mark.parametrize(
+        ("values", "value_labels", "expected_type"),
+        [
+            ([0.1, 0.2, 99.0, 0.3], None, ColumnType.CONTINUOUS),
+            (
+                [1.0, 2.0, 99.0, 1.0],
+                {1: "one", 2: "two", 99: "unknown"},
+                ColumnType.CATEGORICAL,
+            ),
+        ],
+        ids=["continuous", "categorical"],
+    )
+    def test_custom_missing(
+        self,
+        db_con: DuckDBPyConnection,
+        values: list[float],
+        value_labels: dict | None,
+        expected_type: ColumnType,
+    ):
+        """Test that a custom missing value becomes NULL in either column type."""
+        rel = make_key_relation(db_con, {"X": values})
+        cbs_missing_value = 99
+        config = SilverConfig(
+            primary_key={"person": "KEY"},
+            event_name="event",
+            custom_missing={"X": [cbs_missing_value]},
+        )
+
+        result, column_types = clean_note_columns(rel, rel, config, [make_column_meta("X", value_labels)])
+
+        assert column_types == {"X": expected_type}
+        assert result.select("X").fetchall() == [(None if value == cbs_missing_value else value,) for value in values]
+
     # AI-generated (Claude Opus 5.5)
     def test_nan_is_not_a_category(self, db_con: DuckDBPyConnection):
         """Test that NaN is missing, and does not count as a value of a categorical attribute."""

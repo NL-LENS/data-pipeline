@@ -39,6 +39,7 @@ def test_cli_init(exclude_dir: list, expected_arg: list | None, monkeypatch: pyt
         data_pipeline.cli.cli_main()
         init_patch.assert_called_once_with(Path("/path/to/data/root"), Path("/path/to/db.db"), expected_arg)
 
+
 @pytest.mark.parametrize(
     ("chunk_size", "expected_chunk_size"),
     [([], DEFAULT_CHUNKSIZE), (["--chunk_size", "1_000_000"], 1_000_000)],

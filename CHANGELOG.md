@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Option to specify custom missing values per dataset and per column.
 - Option to read `.sav` files with multiprocessing in `stream_to_bronze`, `BronzeConfig`
   and the CLI (`--num_processes`), via [PR #40](https://github.com/NL-LENS/data-pipeline/pull/40).
   The default is no multiprocessing.
@@ -37,8 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `AttributeClassifier` is removed. `ColumnCleaner`, in the new module
   `data_pipeline.column_cleaner`, classifies both NOTE attributes and keys, sets their missing
-  values to NULL and casts them, following a `CleaningPolicy` for each kind of column
-  (`KEY_POLICY`, `NOTE_POLICY` and `NOTE_POLICY_DETECT`). `N_SIGMA` and `APPROX_SD` have moved
+  values to NULL and casts them, following a `CleaningPolicy` for each kind of column.
+  `N_SIGMA` and `APPROX_SD` have moved
   from `data_pipeline.silver` to `data_pipeline.column_cleaner`. NOTE attributes with value labels
   are still ruled out as categorical by an approximate count of their distinct values, but in one
   query per column, which reads only that column, instead of one query over all of them. Only the
@@ -54,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned by `parse_filename`, respectively.
 
 ### Changed
+- Processing of date columns
+  - The fields in the configuration file have changed from `*time*` to `*date*`.
+  - Declared date columns are not dropped anymore but instead cast to `DATE`.
 - `NoteAttributeType` is renamed to `ColumnType`, since it now also applies to primary and
   secondary keys, and has moved from `data_pipeline.silver` to `data_pipeline.column_cleaner`.
   `ColumnType` has a new member `ColumnType.STRING` for VARCHAR columns with non-numeric values.

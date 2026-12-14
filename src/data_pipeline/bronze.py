@@ -91,6 +91,11 @@ class BronzeConfig:
     chunk_size: int = DEFAULT_CHUNKSIZE
     num_processes: int = 1
 
+    def __post_init__(self):  # TODO for config validation
+        if self.chunk_size != -1 and not self.chunk_size > 0:
+            msg = f"Chunk size must be > 0 or -1 but was {self.chunk_size}"
+            raise ValueError(msg)
+
 
 def read_sav_meta(file: Path | str) -> pyreadstat.metadata_container:
     """Read metadata from .sav file."""
@@ -172,11 +177,7 @@ def stream_to_bronze(
         logger.info("Using workaround: loading file into memory.")
         table, _ = pyreadstat.read_sav(source_file, usecols=vars_to_load, row_limit=total_rows, output_format="polars")
         table.columns = [col.upper() for col in table.columns]
-        arrow = table.to_arrow()
-
-        with pq.ParquetWriter(dest_file, table.schema) as writer:
-            for batch in tqdm(arrow.to_batches(max_chunksize=config.chunk_size), desc="Writing to parquet"):
-                writer.write_batch(batch)
+        pq.write_table(table.to_arrow(), dest_file)
         return
 
     # Read sample table for the schema; convert to upper

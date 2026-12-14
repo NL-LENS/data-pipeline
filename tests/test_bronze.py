@@ -10,6 +10,7 @@ import polars as pl
 import pyreadstat
 import pytest
 from polars.testing import assert_frame_equal
+from data_pipeline.bronze import DEFAULT_CHUNKSIZE
 from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import build
 from data_pipeline.bronze import ingest_source
@@ -18,6 +19,49 @@ from data_pipeline.bronze import write_column_metadata_to_db
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SourceManifest
 from .conftest import TestData
+
+
+class TestBronzeConfig:
+    """Test for creating a bronze config object."""
+
+    source_filename_regex: str = r"foo"
+    source_path_regex: str = r"bar"
+    start_year: int = 2000
+    end_year: int = 2001
+
+    def test_chunk_size_default(self):
+        """Test that default chunk size matches constant."""
+        config = BronzeConfig(
+            source_filename_regex=self.source_filename_regex,
+            source_path_regex=self.source_path_regex,
+            start_year=self.start_year,
+            end_year=self.end_year,
+        )
+        assert config.chunk_size == DEFAULT_CHUNKSIZE
+
+    @pytest.mark.parametrize("chunk_size", [-1, 1, 5, 10, 10_000, 1_000_000])
+    def test_chunk_size_valid(self, chunk_size: int):
+        """Test that valid chunk sizes pass."""
+        config = BronzeConfig(
+            source_filename_regex=self.source_filename_regex,
+            source_path_regex=self.source_path_regex,
+            start_year=self.start_year,
+            end_year=self.end_year,
+            chunk_size=chunk_size,
+        )
+        assert config.chunk_size == chunk_size
+
+    @pytest.mark.parametrize("chunk_size", [-5, 0])
+    def test_chunk_size_error(self, chunk_size: int):
+        """Test that invalid chunk sizes raise a value error."""
+        with pytest.raises(ValueError, match="> 0 or -1"):
+            BronzeConfig(
+                source_filename_regex=self.source_filename_regex,
+                source_path_regex=self.source_path_regex,
+                start_year=self.start_year,
+                end_year=self.end_year,
+                chunk_size=chunk_size,
+            )
 
 
 class TestBronze(TestData):
@@ -149,8 +193,11 @@ class TestBronze(TestData):
             {"chunk_size": 9_999, "num_processes": 2, "n_rows": None},
             # The last chunk has 1 row, fewer than the number of processes
             {"chunk_size": 1_000, "num_processes": 3, "n_rows": 2_001},
+            # chunk_size=-1 reads the whole file into memory and writes it at once
+            {"chunk_size": -1, "num_processes": 1, "n_rows": None},
+            {"chunk_size": -1, "num_processes": 1, "n_rows": 2_001},
         ],
-        ids=["single_process", "multiprocessing", "multiprocessing_n_rows"],
+        ids=["single_process", "multiprocessing", "multiprocessing_n_rows", "in_memory", "in_memory_n_rows"],
     )
     def test_stream_to_bronze(
         self,

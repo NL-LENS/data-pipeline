@@ -173,7 +173,6 @@ class SilverConfig:
         detect_missing_cols: list[str] | None = None,
         custom_missing: dict[str, list[str | int]] | None = None,
     ):
-
         self.event_name = event_name
         self.date_cols = date_cols or []
         self.event_date_col = event_date_col

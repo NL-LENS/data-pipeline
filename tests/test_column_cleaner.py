@@ -785,7 +785,12 @@ class TestDateCols(TestData):
 
         date_length = len(date_fmt)
         cbs_missing = "8" * date_length
-        missing_values = [int(cbs_missing)] if date_types is int else [cbs_missing, "-" * date_length]
+        missing_values: list[str | int] = [int(cbs_missing)] if date_types is int else [cbs_missing, "-" * date_length]
+
+        if date_types is int:
+            # another missing value as CBS might use it
+            # not custom missing, but detected by column cleaner
+            missing_values.append(99999999)
 
         data_dict[corrupted_column] = self.corrupt(
             x=data_dict[corrupted_column],

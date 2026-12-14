@@ -3,6 +3,7 @@
 import logging
 import math
 from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 import duckdb
 import numpy as np
@@ -10,17 +11,16 @@ import polars as pl
 import pytest
 from _duckdb import DuckDBPyConnection
 from duckdb.sqltypes import BIGINT
-from duckdb.sqltypes import TIMESTAMP
+from duckdb.sqltypes import DATE
 from data_pipeline.column_cleaner import APPROX_SD
 from data_pipeline.column_cleaner import KEY_POLICY
 from data_pipeline.column_cleaner import N_SIGMA
-from data_pipeline.column_cleaner import NOTE_POLICY
-from data_pipeline.column_cleaner import NOTE_POLICY_DETECT
 from data_pipeline.column_cleaner import CleaningPolicy
 from data_pipeline.column_cleaner import CleaningReport
 from data_pipeline.column_cleaner import ColumnCleaner
 from data_pipeline.column_cleaner import ColumnProfile
 from data_pipeline.column_cleaner import ColumnType
+from data_pipeline.column_cleaner import make_note_policy
 from data_pipeline.schemas import SavColumnMeta
 from data_pipeline.silver import MAX_FRAC_DROP_MISSING_KEYS
 from data_pipeline.silver import SilverConfig
@@ -42,7 +42,10 @@ NUMERIC_IDS = [float(i) for i in range(1, 21)]
 CODES = [f"{i:04d}" for i in range(1, 21)]
 
 
-MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01")
+MISSING_KEY_CONFIG = SilverConfig(primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01")
+
+NOTE_POLICY = make_note_policy()
+NOTE_POLICY_DETECT = make_note_policy(detect_missing=True)
 
 
 def make_key_relation(con: DuckDBPyConnection, columns: dict[str, list]) -> duckdb.DuckDBPyRelation:
@@ -688,6 +691,40 @@ class TestNoteColumns(TestData):
         assert [row[0] for row in result.select("CONT").fetchall()] == [*NUMERIC_IDS, None]
         assert [row[0] for row in result.select("CAT").fetchall()] == [*([1.0, 2.0] * 10), 99.0]
 
+    # AI-generated (Kimi K3)
+    @pytest.mark.parametrize(
+        ("values", "value_labels", "expected_type"),
+        [
+            ([0.1, 0.2, 99.0, 0.3], None, ColumnType.CONTINUOUS),
+            (
+                [1.0, 2.0, 99.0, 1.0],
+                {1: "one", 2: "two", 99: "unknown"},
+                ColumnType.CATEGORICAL,
+            ),
+        ],
+        ids=["continuous", "categorical"],
+    )
+    def test_custom_missing(
+        self,
+        db_con: DuckDBPyConnection,
+        values: list[float],
+        value_labels: dict | None,
+        expected_type: ColumnType,
+    ):
+        """Test that a custom missing value becomes NULL in either column type."""
+        rel = make_key_relation(db_con, {"X": values})
+        cbs_missing_value = 99
+        config = SilverConfig(
+            primary_key={"person": "KEY"},
+            event_name="event",
+            custom_missing={"X": [cbs_missing_value]},
+        )
+
+        result, column_types = clean_note_columns(rel, rel, config, [make_column_meta("X", value_labels)])
+
+        assert column_types == {"X": expected_type}
+        assert result.select("X").fetchall() == [(None if value == cbs_missing_value else value,) for value in values]
+
     # AI-generated (Claude Opus 5.5)
     def test_nan_is_not_a_category(self, db_con: DuckDBPyConnection):
         """Test that NaN is missing, and does not count as a value of a categorical attribute."""
@@ -731,44 +768,69 @@ class TestNoteColumns(TestData):
         """Test that a column in detect_missing_cols that is not a NOTE attribute raises an error."""
         rel = make_key_relation(db_con, {"X": NUMERIC_IDS})
         config = SilverConfig(
-            primary_key={"person": "KEY"}, event_name="event", apply_event_time="01-01", detect_missing_cols=["NOPE"]
+            primary_key={"person": "KEY"}, event_name="event", apply_event_date="01-01", detect_missing_cols=["NOPE"]
         )
         with pytest.raises(ValueError, match="NOPE"):
             clean_note_columns(rel, rel, config, [make_column_meta("X", None)])
 
 
-@pytest.mark.xfail(reason="not yet implemented.")
-@pytest.mark.parametrize("date_types", [int, str], ids=["integer", "string"])
+@pytest.mark.parametrize(
+    ("date_types", "date_fmt"),
+    [(int, "YYYYMMDD"), (str, "YYYYMMDD"), (str, "YYYY-MM-DD")],
+    ids=["integer", "string", "string-with-dash"],
+)
 @pytest.mark.parametrize(
     ("corrupted_column", "missing_rows_are_valid"),
-    [("END", True), ("START", False)],
+    [("END_DATE", True), ("START_DATE", False)],
     ids=["missing_in_attr_col", "missing_in_event_time_col"],
 )
-class TestTimeCols(TestData):
+class TestDateCols(TestData):
     """Test cleaning of time columns."""
 
-    def test_clean_time_cols(
-        self, db_con: duckdb.DuckDBPyConnection, corrupted_column: str, missing_rows_are_valid: bool, date_types: type
+    date_type_mapping: Mapping[str, str] = {
+        "YYYYMMDD": "%Y%m%d",
+        "YYYY-MM-DD": "%Y-%m-%d",
+    }
+
+    def _make_date_col(self, date_fmt: str, date_types: type) -> np.ndarray:
+        dates = pl.Series(self.random_dates().astype(str))
+        if date_fmt == "YYYYMMDD":
+            dates = dates.str.replace_all("-", "")
+        return np.array(dates).astype(date_types)
+
+    def test_clean_date_cols(
+        self,
+        db_con: duckdb.DuckDBPyConnection,
+        corrupted_column: str,
+        missing_rows_are_valid: bool,
+        date_types: type,
+        date_fmt: str,
     ) -> None:
-        """Test cleaning of key columns.
+        """Test cleaning of date columns.
 
         Test case is inspired by partnership file, which records one partnership
         per row, with end and start date. The test config is for extracting the
         start event. Here, missing rows are valid for the end date, but not
         for the start date column.
         """
-        # TODO: parameterize? use also string time columns?
         data_dict = {
             "PERSON": self.make_identifiers().astype(np.int64),
-            "START": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
-            "END": np.array(pl.Series(self.random_dates().astype(str)).str.replace_all("-", "")).astype(date_types),
+            "START_DATE": self._make_date_col(date_fmt, date_types),
+            "END_DATE": self._make_date_col(date_fmt, date_types),
         }
 
-        missing_value = 888888888
+        date_length = len(date_fmt)
+        cbs_missing = "8" * date_length
+        missing_values: list[str | int] = [int(cbs_missing)] if date_types is int else [cbs_missing, "-" * date_length]
+
+        if date_types is int:
+            # another missing value as CBS might use it
+            # not custom missing, but detected by column cleaner
+            missing_values.append(99999999)
 
         data_dict[corrupted_column] = self.corrupt(
             x=data_dict[corrupted_column],
-            inject=[missing_value],
+            inject=missing_values,
             size=int(0.2 * self.sample_size),
             valid=missing_rows_are_valid,
         )
@@ -778,12 +840,15 @@ class TestTimeCols(TestData):
         config_for_start_event = SilverConfig(
             primary_key={"person": "PERSON"},
             event_name="partnership",
-            time_cols=["START", "END"],
-            event_time_col="START",
-            event_time_col_fmt="%Y%m%d",
-            custom_missing={corrupted_column: [missing_value]},
+            date_cols=["START_DATE", "END_DATE"],
+            event_date_col="START_DATE",
+            date_col_fmt=self.date_type_mapping[date_fmt],
+            custom_missing={corrupted_column: [cbs_missing]},
         )
-        output = clean_date_columns(rel, rel, config_for_start_event)
-
+        col_meta = [
+            make_column_meta("START_DATE", None),
+            make_column_meta("END_DATE", None),
+        ]
+        output = clean_date_columns(rel, rel, config_for_start_event, col_meta)
         assert output.shape[0] == self.validity_mask.sum(), "Handles missing rows incorrectly."
-        assert output.types == [BIGINT, TIMESTAMP, TIMESTAMP], "Returns incorrect column types."
+        assert output.types == [BIGINT, DATE, DATE], "Returns incorrect column types."

@@ -1,4 +1,5 @@
 import json
+import sys
 import typing
 from datetime import UTC
 from datetime import datetime
@@ -394,14 +395,44 @@ class TestBuild(TestData):
     # AI-generated (Kimi K3)
     @pytest.mark.usefixtures("metadata_db")
     @mock.patch("data_pipeline.bronze.ingest_source")
-    def test_build_filters_source_path_with_glob(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
-        """Test that source path filtering supports glob wildcards."""
-        dest_dir = tmp_path / "processed"
-        path_glob = f"**/{str(tmp_path.stem)[:-1]}?"
+    def test_build_source_path_glob_matches_multiple_datasets(
+        self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path
+    ):
+        """Test that source path globbing selects all matching reference years."""
+        path_glob = f"*{tmp_path.stem}"
         config = BronzeConfig(
             source_filename_contains="SPOLIS", source_path_glob=path_glob, start_year=2020, end_year=2021
         )
-        build(db_file, config, dest_dir)
+        build(db_file, config, tmp_path / "processed")
 
         expected_calls = 2  # called for 2020 and 2021
         assert mock_ingest_source.call_count == expected_calls, "Source path glob did not match as expected."
+
+    # AI-generated (Kimi K3)
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_filters_source_path_with_glob(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
+        """Test that source path globbing excludes partial directory name matches."""
+        matching_path = tmp_path / "SPOLIS"
+        records = [
+            FileMetaRecord(
+                source_path=tmp_path / directory,
+                source_filename=Path(f"{directory}BUS2020.sav"),
+                read_access=True,
+                last_modified=datetime(2025, 4, 25, tzinfo=UTC),
+                file_size=10.34,
+                ref_period=datetime(2020, 1, 1, tzinfo=UTC),
+                version=3,
+                filename_pattern_recognized=True,
+            )
+            for directory in ("SPOLIS", "NIETSPOLIS")
+        ]
+        source_manifest = SourceManifest(db_file=db_file)
+        source_manifest.create_from_record(records[0])
+        source_manifest.insert_many(records)
+
+        path_glob = r"**\\SPOLIS" if sys.platform == "win32" else "**/SPOLIS"
+        config = BronzeConfig(source_filename_contains="", source_path_glob=path_glob, start_year=2020, end_year=2020)
+        build(db_file, config, tmp_path / "processed")
+
+        ingested_paths = [call.args[1] for call in mock_ingest_source.call_args_list]
+        assert ingested_paths == [matching_path], "Source path glob did not exclude NIETSPOLIS."

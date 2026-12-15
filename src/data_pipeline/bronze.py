@@ -51,10 +51,10 @@ class BronzeConfig:
 
     Arguments
     ---------
-    source_filename_regex:
+    source_filename_contains:
         String to fuzzy-search the file names for.
-    source_path_regex:
-        String to fuzzy-search the file paths for.
+    source_path_glob:
+        Glob for filtering file paths. See https://duckdb.org/docs/stable/sql/functions/pattern_matching#glob.
     start_year:
         First year for the reference period.
     end_year:
@@ -74,17 +74,19 @@ class BronzeConfig:
     Notes
     -----
     For the reference period, `start_year` and `end_year` are both included.
-    `source_filename_regex` and `source_path_regex` are applied together; to
-    omit one, use `""`.
-    Within the datasets matched by `source_filename_regex` and `source_path_regex`,
+    `source_filename_contains` and `source_path_glob` are applied together.
+    They can be omitted by using `""`.
+    Path globs match the entire path, so use, for example,
+    `*SPOLIS*` to match paths containing `SPOLIS`.
+    Within the datasets matched by `source_filename_contains` and `source_path_glob`,
     only the highest version within source_path and `ref_period` is used.
     Files without read permission are ignored.
     `keep_vars` and the option to set chunk_size=-1 are
     temporary work-arounds that may be removed in a later version.
     """
 
-    source_filename_regex: str
-    source_path_regex: str
+    source_filename_contains: str
+    source_path_glob: str
     start_year: int
     end_year: int
     keep_vars: list[str] | None = None
@@ -316,8 +318,8 @@ def build(
         # TODO: not sure yet what's the best way to query multiple
         # records in the tables. Plain sql for now.
         con.sql("SET TIMEZONE='UTC'")
-        filename_regex_param = f"%{config.source_filename_regex}%"
-        path_regex_param = f"%{config.source_path_regex}%"
+        filename_contains_param = f"%{config.source_filename_contains}%"
+        path_glob_param = config.source_path_glob or "*"
         start_year_param = f"{config.start_year}-01-01"
         end_year_param = f"{config.end_year}-12-31"
         # ruff: disable[S608]
@@ -325,8 +327,8 @@ def build(
            SELECT source_path, source_filename
            FROM {quote_identifier(source_manifest.table_name)}
            WHERE
-              source_filename like ?
-              AND source_path like ?
+              source_filename LIKE ?
+              AND source_path GLOB ?
               AND ref_period BETWEEN ? AND ?
               AND read_access
            QUALIFY
@@ -339,14 +341,14 @@ def build(
         # if version is NULL; however, it's not clear this can happen
         # within the primary key constraint of the table that guarantees that
         # file name are unique.
-        params = (filename_regex_param, path_regex_param, start_year_param, end_year_param)
+        params = (filename_contains_param, path_glob_param, start_year_param, end_year_param)
         datasets_to_process = con.execute(sql, params).fetchall()
 
     if not datasets_to_process:
         logger.warning(
             "No readable source files in the manifest matched filename %r, path %r, and reference years %s to %s.",
-            filename_regex_param,
-            path_regex_param,
+            config.source_filename_contains,
+            config.source_path_glob,
             config.start_year,
             config.end_year,
         )

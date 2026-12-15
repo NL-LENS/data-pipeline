@@ -24,16 +24,16 @@ from .conftest import TestData
 class TestBronzeConfig:
     """Test for creating a bronze config object."""
 
-    source_filename_regex: str = r"foo"
-    source_path_regex: str = r"bar"
+    source_filename_contains: str = r"foo"
+    source_path_glob: str = r"bar"
     start_year: int = 2000
     end_year: int = 2001
 
     def test_chunk_size_default(self):
         """Test that default chunk size matches constant."""
         config = BronzeConfig(
-            source_filename_regex=self.source_filename_regex,
-            source_path_regex=self.source_path_regex,
+            source_filename_contains=self.source_filename_contains,
+            source_path_glob=self.source_path_glob,
             start_year=self.start_year,
             end_year=self.end_year,
         )
@@ -43,8 +43,8 @@ class TestBronzeConfig:
     def test_chunk_size_valid(self, chunk_size: int):
         """Test that valid chunk sizes pass."""
         config = BronzeConfig(
-            source_filename_regex=self.source_filename_regex,
-            source_path_regex=self.source_path_regex,
+            source_filename_contains=self.source_filename_contains,
+            source_path_glob=self.source_path_glob,
             start_year=self.start_year,
             end_year=self.end_year,
             chunk_size=chunk_size,
@@ -56,8 +56,8 @@ class TestBronzeConfig:
         """Test that invalid chunk sizes raise a value error."""
         with pytest.raises(ValueError, match="> 0 or -1"):
             BronzeConfig(
-                source_filename_regex=self.source_filename_regex,
-                source_path_regex=self.source_path_regex,
+                source_filename_contains=self.source_filename_contains,
+                source_path_glob=self.source_path_glob,
                 start_year=self.start_year,
                 end_year=self.end_year,
                 chunk_size=chunk_size,
@@ -91,7 +91,7 @@ class TestBronze(TestData):
     @pytest.fixture
     def bronze_config(self) -> BronzeConfig:
         """Config instance for tests."""
-        return BronzeConfig(source_filename_regex="", source_path_regex="", start_year=2000, end_year=2001)
+        return BronzeConfig(source_filename_contains="", source_path_glob="", start_year=2000, end_year=2001)
 
     @pytest.fixture
     def metadata_db(self, db_file: Path, tmp_path: Path):
@@ -385,7 +385,7 @@ class TestBuild(TestData):
     def test_build(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
         """Test bronze build."""
         dest_dir = tmp_path / "processed"
-        config = BronzeConfig(source_filename_regex="SPOLIS", source_path_regex="", start_year=2020, end_year=2021)
+        config = BronzeConfig(source_filename_contains="SPOLIS", source_path_glob="", start_year=2020, end_year=2021)
         build(db_file, config, dest_dir)
 
         expected_calls = 2

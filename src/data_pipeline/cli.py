@@ -29,10 +29,13 @@ def cli_main() -> None:
     build_parser.add_argument("color", choices=["bronze"], type=str, help="Which color layer to build")
     build_parser.add_argument("--db_file", type=Path, help="Path to the database file with metadata.")
     build_parser.add_argument(
-        "--source_filename_regex", type=str, help="Filters source_filename on matching strings", default=""
+        "--source_filename_contains", type=str, help="Filters source_filename on matching substrings", default=""
     )
     build_parser.add_argument(
-        "--source_path_regex", type=str, help="Filters source_path on matching strings", default=""
+        "--source_path_glob",
+        type=str,
+        help="Glob for filtering source_path; an empty string matches all paths",
+        default="",
     )
     build_parser.add_argument(
         "--ref_period", nargs=2, help="Start and end year (both included) of reference to process."
@@ -67,8 +70,8 @@ def cli_main() -> None:
                 start_year = int(min(args.ref_period))
                 end_year = int(max(args.ref_period))
                 config = BronzeConfig(
-                    source_filename_regex=args.source_filename_regex,
-                    source_path_regex=args.source_path_regex,
+                    source_filename_contains=args.source_filename_contains,
+                    source_path_glob=args.source_path_glob,
                     start_year=start_year,
                     end_year=end_year,
                     chunk_size=args.chunk_size,

@@ -40,7 +40,7 @@ def _select_column_subset(all_columns: list[str], keep_cols: list[str], source_f
 
     n_selected_cols = len(cols_to_load)
     remaining_cols = list(set(all_columns) - set(cols_to_load))
-    n_additional_cols = min(len(remaining_cols), n_col_max - n_selected_cols)
+    n_additional_cols = max(0, min(len(remaining_cols), n_col_max - n_selected_cols))
     cols_to_load += remaining_cols[:n_additional_cols]
     return cols_to_load
 

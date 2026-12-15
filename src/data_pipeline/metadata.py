@@ -19,6 +19,18 @@ from data_pipeline.utils import filter_list
 
 RAW_DATA_FILE_TYPES = [".sav"]
 
+# AI-generated (Claude Opus 5.5)
+# Manifest columns that `init` sets from the files on disk. Rerunning `init` updates
+# them for files already in the manifest.
+MANIFEST_FILE_COLUMNS = (
+    "read_access",
+    "last_modified",
+    "file_size",
+    "ref_period",
+    "version",
+    "filename_pattern_recognized",
+)
+
 # AI NOTE: regex built and updated by LLM.
 # Patterns are tried in order against the whole filename stem.
 _REFERENCE_YEAR = r"(?P<year>(?:18|19|20)\d{2})"
@@ -188,21 +200,28 @@ def get_file_stats(filepath: Path) -> tuple[datetime, float]:
     return (last_modified, file_size_mb)
 
 
+# AI-edited (Claude Opus 5.5): update the manifest if it exists
 def create_manifest(file_metadata: Sequence[FileMetaRecord], db_file: Path | str) -> None:
-    """Initialize 'manifest', a table with metadata about the source files.
+    """Create or update 'manifest', a table with metadata about the source files.
 
     Arguments
     ---------
     file_metadata: list with metadata on files in raw storage.
     db_file: path to the database.
 
+    Notes
+    -----
+    New files are added. For files already in the manifest, only the columns in
+    :py:const:`MANIFEST_FILE_COLUMNS` are updated, so the columns that bronze sets,
+    such as `bronze_path` and `ingested_at`, are kept. Files that no longer exist
+    stay in the manifest.
     """
     if len(file_metadata) == 0:
         return
 
     table = SourceManifest(db_file)
     table.create_from_record(file_metadata[0])
-    table.insert_many(file_metadata)
+    table.upsert_many(file_metadata, update_columns=MANIFEST_FILE_COLUMNS)
 
 
 def run_init(root_dir: Path, db_file: Path, exclude_dir: list[str] | None = None) -> None:

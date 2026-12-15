@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   continuous attributes are missing.
 - The source manifest records `filename_pattern_recognized`, which indicates whether a filename
   matches a supported CBS layout.
+- `DuckDBTable.replace_many` replaces the rows that match a lookup with new records, and
+  `DuckDBTable.upsert_many` inserts records or updates the given columns of the rows whose
+  primary key exists. Both run in one transaction, so a failure leaves the table unchanged.
 
 ### Removed
 - `AttributeClassifier` is removed. `ColumnCleaner`, in the new module
@@ -97,6 +100,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   categorical attributes too.
 - NOTE attributes of numeric strings with value labels no longer fail with a `BinderException`
   when their labelled values are set to NULL.
+- Rebuilding bronze for a file that was ingested before no longer fails with a duplicate key
+  error in `sav_meta`. The column metadata of the file is replaced, so columns that are no
+  longer in the file are removed.
+- Rerunning `lens init` on an existing database no longer fails with a duplicate key error. New
+  files are added, and files already in the manifest get their file information updated while
+  keeping `bronze_path` and `ingested_at`. Files that no longer exist stay in the manifest.
 
 
 ## [0.0.1] - 2026-11-11

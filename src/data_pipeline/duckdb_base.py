@@ -520,6 +520,91 @@ class DuckDBTable:
                 values_to_insert,
             )
 
+    def replace_many(self, lookup: dict[str, Any], records: Iterable[DuckDBRecord]) -> None:
+        """Replace the rows that match a column lookup.
+
+        First deletes rows that will be replaced, then inserts new records. If the delete or the insert fails, the
+        table is left unchanged.
+
+        Arguments
+        ---------
+        lookup : dict
+            Key-value pairs where keys are columns and values are the column values. Matched for replacing records.
+        records : Iterable
+            Iterable of :class:`DuckDBRecord` objects.
+
+        Raises
+        ------
+        RuntimeError
+            When the delete or insert fails. Propagates the exception from DuckDB.
+
+        """
+        lookup_cast = sql_dict_factory(lookup.items())
+        where_params = where_query_params(lookup_cast)
+        values_to_insert = [list(r.as_dict().values()) for r in records]
+        insert_params = make_insert_params(values_to_insert[0])
+        table = quote_identifier(self.table_name)
+
+        with duckdb.connect(self.db_file) as con:
+            con.begin()
+            try:
+                con.execute(f"DELETE FROM {table} WHERE {where_params}", list(lookup_cast.values()))  # noqa: S608
+                con.executemany(f"INSERT INTO {table} VALUES ({insert_params})", values_to_insert)  # noqa: S608
+            except Exception as exc:
+                con.rollback()
+                msg = "Could not replace or insert values; rolling back"
+                # We raise from exception to catch the DuckDB exception in error message
+                raise RuntimeError(msg) from exc
+            con.commit()
+
+    # AI-modified (Claude Opus 5.5)
+    def upsert_many(self, records: Iterable[DuckDBRecord], update_columns: Iterable[str]) -> None:
+        """Insert records, or update some columns of the rows whose primary key exists.
+
+        Records with a new primary key are inserted. For a record whose primary key is
+        already in the table, only `update_columns` are set to the record's values while the
+        other columns of that row keep their values. If any record fails, the table is
+        left unchanged.
+
+        Arguments
+        ---------
+        records : Iterable
+            Iterable of :class:`DuckDBRecord` objects of a type that declares a primary key.
+        update_columns : Iterable
+            Names of the columns to update in existing rows. If empty, existing rows
+            are left unchanged.
+
+        Raises
+        ------
+        ValueError
+            When the records have no primary key.
+        RuntimeError
+            When the insert or update fails. Propagates the exception from DuckDB.
+        """
+        records = list(records)
+        primary_key = records[0].primary_key()
+        if not primary_key:
+            msg = "Upserting needs records with a primary key."
+            raise ValueError(msg)
+
+        values_to_insert = [list(r.as_dict().values()) for r in records]
+        table = quote_identifier(self.table_name)
+        insert_params = make_insert_params(values_to_insert[0])
+        conflict_target = ", ".join(quote_identifier(col) for col in primary_key)
+        set_clause = ", ".join(f"{quote_identifier(col)} = excluded.{quote_identifier(col)}" for col in update_columns)
+        action = f"DO UPDATE SET {set_clause}" if set_clause else "DO NOTHING"
+        sql = f"INSERT INTO {table} VALUES ({insert_params}) ON CONFLICT ({conflict_target}) {action}"  # noqa: S608
+
+        with duckdb.connect(self.db_file) as con:
+            con.begin()
+            try:
+                con.executemany(sql, values_to_insert)
+            except Exception as exc:
+                con.rollback()
+                msg = "Could not insert or update values; rolling back"
+                raise RuntimeError(msg) from exc
+            con.commit()
+
     def read(self, lookup: dict[str, Any], column_types: dict[str, type]) -> dict[str, Any]:
         """Read one record from table.
 

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import fields
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -187,6 +188,76 @@ class TestDuckDBTable:
             record.ref_period.minute,
         )
         assert time_data[0] == expected_time_data, "Round-trip py-DuckDB-py fails for time data"
+
+    def test_replace_many(self, record: RecordForTesting, db_table: TableForTesting) -> None:
+        """Test that inserting or replacing many records works."""
+        record_stable = replace(record, path_name=Path("/some_other/path"))
+        record_replace = replace(record, path_name=Path("/some_new/path"))
+
+        db_table.create_from_record(record)
+        db_table.insert_many([record, record_stable])
+        lookup = {"path_name": record.path_name}
+        db_table.replace_many(lookup, [record_replace])
+
+        result_stable = RecordForTesting.from_table(
+            lookup=record_stable.key_attributes,
+            table=db_table,
+        )
+        result_replace = RecordForTesting.from_table(
+            lookup=record_replace.key_attributes,
+            table=db_table,
+        )
+
+        assert result_stable == record_stable, "Record not in lookup was modified"
+        assert result_replace == record_replace, "Record in lookup was not modified"
+
+        # Check that old record has been deleted
+        with pytest.raises(RuntimeError, match="No records"):
+            RecordForTesting.from_table(
+                lookup=record.key_attributes,
+                table=db_table,
+            )
+
+    def test_replace_many_duplicated_key_raises_error(
+        self, record: RecordForTesting, db_table: TableForTesting
+    ) -> None:
+        """Test that replacing duplicated keys raises an error."""
+        db_table.create_from_record(record)
+        lookup = {"path_name": record.path_name}
+        with pytest.raises(RuntimeError, match="rolling back"):
+            # Use same record twice to duplicate key
+            db_table.replace_many(lookup, [record, record])
+
+    # AI-modified (Claude Opus 5.5)
+    def test_upsert_many(self, record: RecordForTesting, db_table: TableForTesting) -> None:
+        """Test that upserting inserts new keys and updates only the given columns of existing ones."""
+        db_table.create_from_record(record)
+        db_table.insert(record)
+
+        record_existing = replace(record, ref_period=datetime(2000, 1, 1, tzinfo=UTC), int_column=100)
+        record_new = replace(record, path_name=Path("/some_new/path"))
+        db_table.upsert_many([record_existing, record_new], update_columns=["int_column"])
+
+        result_existing = RecordForTesting.from_table(lookup=record.key_attributes, table=db_table)
+        result_new = RecordForTesting.from_table(lookup=record_new.key_attributes, table=db_table)
+        assert result_existing.int_column == record_existing.int_column, "Column in update_columns not updated"
+        assert result_existing.ref_period == record.ref_period, "Column not in update_columns was updated"
+        assert result_new == record_new, "Record with a new key not inserted"
+
+    # AI-generated (Claude Opus 5.5)
+    def test_upsert_many_without_primary_key_raises(self, db_table: TableForTesting) -> None:
+        """Test that upserting records without a primary key raises an error."""
+
+        @dataclass
+        class RecordWithoutKey(DuckDBRecord):
+            """Record without a primary key."""
+
+            int_column: int
+
+        record = RecordWithoutKey(int_column=1)
+        db_table.create_from_record(record)
+        with pytest.raises(ValueError, match="primary key"):
+            db_table.upsert_many([record], update_columns=["int_column"])
 
     def test_read(self, record: RecordForTesting, db_table: TableForTesting) -> None:
         """Test reading a single record from the table."""

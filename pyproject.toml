@@ -54,6 +54,7 @@ dev = [
     "prek",
     "ipython",
     "types-tqdm",
+    "types-PyYAML",
 ]
 docs = [
     "sphinx",

@@ -17,14 +17,14 @@ python -m pip install 'data-pipeline @ git+https://github.com/NL-LENS/data-pipel
 lens init --db_file lens.duckdb --root G:/
 lens build bronze \
   --db_file lens.duckdb \
-  --source_filename_regex INPA \
+  --source_filename_contains INPA \
   --ref_period 2015 2020 \
   --dest_dir data_processed/bronze/inpa
 
 
 lens build bronze \
   --db_file lens.duckdb \
-  --source_filename_regex SPOLIS \
+  --source_filename_contains SPOLIS \
   --ref_period 2015 2020 \
   --dest_dir data_processed/bronze/spolis
 

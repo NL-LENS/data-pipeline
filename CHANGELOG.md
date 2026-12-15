@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.1.0] - 2026-12-15
+
+### Added
 - Another entity column, `"fiscal_company"`, is supported, mapping to `FISCAL_COMPANY_ID`.
 - Scripts to run on the RA, in `scripts/`.
 - Option to specify `custom_missing` values per dataset and per column. This is applied
@@ -139,3 +149,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 [0.0.1]: https://github.com/NL-LENS/data-pipeline/releases/tag/v0.0.1
+[0.1.0]: https://github.com/NL-LENS/data-pipeline/releases/tag/v0.1.0

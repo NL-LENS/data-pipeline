@@ -60,9 +60,7 @@ class BronzeConfig:
     end_year:
         Last year of the reference period.
     keep_vars:
-        If given, only process those variables and discard the rest. In addition,
-        the raw file is not processed in chunks, but is loaded
-        fully into memore before writing to the output.
+        If given, only process those variables and discard the rest.
     chunk_size:
         Chunk size for processing the .sav files. Defaults to :py:const:`DEFAULT_CHUNKSIZE`.
         If set to -1, the file is loaded into memory in full, and no chunking

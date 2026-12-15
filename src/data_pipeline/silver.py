@@ -1,6 +1,7 @@
 """Build silver data."""
 
 import logging
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -161,9 +162,9 @@ class SilverConfig:
     # TODO: refactor with the configuration file
     def __init__(  # noqa: PLR0913, PLR0917
         self,
-        primary_key: dict[str, list[str] | str],
+        primary_key: Mapping[str, list[str] | str],
         event_name: str,
-        secondary_keys: dict[str, list[str] | str] | None = None,
+        secondary_keys: Mapping[str, list[str] | str] | None = None,
         filter_col: dict[str, str] | None = None,
         date_cols: list[str] | None = None,
         event_date_col: str | None = None,
@@ -183,7 +184,8 @@ class SilverConfig:
         # TODO for config validation: dictionaries can only have 1 entry!
         # TODO for config validation: in the dict, also the values need to be unique!
         self.filter_col = Filter.from_dict(filter_col) if filter_col else None
-        self.primary_key = PrimaryKeyColumn.from_dict(primary_key)
+        self.primary_key = PrimaryKeyColumn.from_dict(dict(primary_key))
+        secondary_keys = dict(secondary_keys) if secondary_keys else None
         self.secondary_keys = SecondaryKeyColumn.from_dict(secondary_keys)
         self.custom_missing = {} if custom_missing is None else custom_missing
 

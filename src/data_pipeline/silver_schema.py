@@ -22,6 +22,7 @@ ENTITY_COLUMNS: MappingProxyType[str, str] = MappingProxyType(
         "household": "HOUSEHOLD_ID",
         "municipality": "MUNICIPALITY_ID",
         "job": "JOB_ID",
+        "fiscal_company": "FISCAL_COMPANY_ID",
     }
 )
 

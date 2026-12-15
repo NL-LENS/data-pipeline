@@ -70,8 +70,10 @@ def test_cli_build(
             "--ref_period",
             "2020",
             "2021",
-            "--source_filename_regex",
+            "--source_filename_contains",
             "SPOLIS",
+            "--source_path_glob",
+            "*/raw/*",
             "--dest_dir",
             "path/to/processed/data",
             *chunk_size,
@@ -83,8 +85,8 @@ def test_cli_build(
         config = BronzeConfig(
             start_year=2020,
             end_year=2021,
-            source_filename_regex="SPOLIS",
-            source_path_regex="",
+            source_filename_contains="SPOLIS",
+            source_path_glob="*/raw/*",
             chunk_size=expected_chunk_size,
             num_processes=expected_num_processes,
         )

@@ -45,8 +45,8 @@ def time_stream_to_bronze(
 ) -> float:
     """Return the seconds `stream_to_bronze` takes for one setting."""
     config = BronzeConfig(
-        source_filename_regex="",
-        source_path_regex="",
+        source_filename_contains="",
+        source_path_glob="",
         start_year=2000,
         end_year=2001,
         num_processes=num_processes,

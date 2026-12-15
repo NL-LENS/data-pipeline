@@ -1,4 +1,5 @@
 import json
+import sys
 import typing
 from datetime import UTC
 from datetime import datetime
@@ -24,16 +25,16 @@ from .conftest import TestData
 class TestBronzeConfig:
     """Test for creating a bronze config object."""
 
-    source_filename_regex: str = r"foo"
-    source_path_regex: str = r"bar"
+    source_filename_contains: str = r"foo"
+    source_path_glob: str = r"bar"
     start_year: int = 2000
     end_year: int = 2001
 
     def test_chunk_size_default(self):
         """Test that default chunk size matches constant."""
         config = BronzeConfig(
-            source_filename_regex=self.source_filename_regex,
-            source_path_regex=self.source_path_regex,
+            source_filename_contains=self.source_filename_contains,
+            source_path_glob=self.source_path_glob,
             start_year=self.start_year,
             end_year=self.end_year,
         )
@@ -43,8 +44,8 @@ class TestBronzeConfig:
     def test_chunk_size_valid(self, chunk_size: int):
         """Test that valid chunk sizes pass."""
         config = BronzeConfig(
-            source_filename_regex=self.source_filename_regex,
-            source_path_regex=self.source_path_regex,
+            source_filename_contains=self.source_filename_contains,
+            source_path_glob=self.source_path_glob,
             start_year=self.start_year,
             end_year=self.end_year,
             chunk_size=chunk_size,
@@ -56,8 +57,8 @@ class TestBronzeConfig:
         """Test that invalid chunk sizes raise a value error."""
         with pytest.raises(ValueError, match="> 0 or -1"):
             BronzeConfig(
-                source_filename_regex=self.source_filename_regex,
-                source_path_regex=self.source_path_regex,
+                source_filename_contains=self.source_filename_contains,
+                source_path_glob=self.source_path_glob,
                 start_year=self.start_year,
                 end_year=self.end_year,
                 chunk_size=chunk_size,
@@ -91,7 +92,7 @@ class TestBronze(TestData):
     @pytest.fixture
     def bronze_config(self) -> BronzeConfig:
         """Config instance for tests."""
-        return BronzeConfig(source_filename_regex="", source_path_regex="", start_year=2000, end_year=2001)
+        return BronzeConfig(source_filename_contains="", source_path_glob="", start_year=2000, end_year=2001)
 
     @pytest.fixture
     def metadata_db(self, db_file: Path, tmp_path: Path):
@@ -385,8 +386,53 @@ class TestBuild(TestData):
     def test_build(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
         """Test bronze build."""
         dest_dir = tmp_path / "processed"
-        config = BronzeConfig(source_filename_regex="SPOLIS", source_path_regex="", start_year=2020, end_year=2021)
+        config = BronzeConfig(source_filename_contains="SPOLIS", source_path_glob="", start_year=2020, end_year=2021)
         build(db_file, config, dest_dir)
 
         expected_calls = 2
         assert mock_ingest_source.call_count == expected_calls, "Ingest source not called as expected."
+
+    # AI-generated (Kimi K3)
+    @pytest.mark.usefixtures("metadata_db")
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_source_path_glob_matches_multiple_datasets(
+        self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path
+    ):
+        """Test that source path globbing selects all matching reference years."""
+        path_glob = f"*{tmp_path.stem}"
+        config = BronzeConfig(
+            source_filename_contains="SPOLIS", source_path_glob=path_glob, start_year=2020, end_year=2021
+        )
+        build(db_file, config, tmp_path / "processed")
+
+        expected_calls = 2  # called for 2020 and 2021
+        assert mock_ingest_source.call_count == expected_calls, "Source path glob did not match as expected."
+
+    # AI-generated (Kimi K3)
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_filters_source_path_with_glob(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
+        """Test that source path globbing excludes partial directory name matches."""
+        matching_path = tmp_path / "SPOLIS"
+        records = [
+            FileMetaRecord(
+                source_path=tmp_path / directory,
+                source_filename=Path(f"{directory}BUS2020.sav"),
+                read_access=True,
+                last_modified=datetime(2025, 4, 25, tzinfo=UTC),
+                file_size=10.34,
+                ref_period=datetime(2020, 1, 1, tzinfo=UTC),
+                version=3,
+                filename_pattern_recognized=True,
+            )
+            for directory in ("SPOLIS", "NIETSPOLIS")
+        ]
+        source_manifest = SourceManifest(db_file=db_file)
+        source_manifest.create_from_record(records[0])
+        source_manifest.insert_many(records)
+
+        path_glob = r"**\\SPOLIS" if sys.platform == "win32" else "**/SPOLIS"
+        config = BronzeConfig(source_filename_contains="", source_path_glob=path_glob, start_year=2020, end_year=2020)
+        build(db_file, config, tmp_path / "processed")
+
+        ingested_paths = [call.args[1] for call in mock_ingest_source.call_args_list]
+        assert ingested_paths == [matching_path], "Source path glob did not exclude NIETSPOLIS."

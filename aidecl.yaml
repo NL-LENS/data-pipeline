@@ -20,6 +20,7 @@ ai_usage:
     purpose:
     - brainstorming
     - writing regexes
+    - editing BronzeConfig and corresponding tests
   - name: Deepseek 4.1 Flash
     vendor: Opencode
     type: agent

@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned by `parse_filename`, respectively.
 
 ### Changed
+- The bronze source path filter now uses glob patterns. `BronzeConfig.source_path_glob` and the CLI option
+  `--source_path_glob` replace `source_path_regex` and `--source_path_regex`, respectively. An empty string still
+  disables the path filter. The argument `source_filename_regex` was renamed to `source_filename_contains`,
+  which is a more precise description of what it does.
 - Processing of date columns
   - The fields in the configuration file have changed from `*time*` to `*date*`.
   - Declared date columns are not dropped anymore but instead cast to `DATE`.

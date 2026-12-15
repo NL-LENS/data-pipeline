@@ -36,7 +36,7 @@ license = {file = "LICENSE"}
 name = "data_pipeline"
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.12"
-version = "0.0.1"
+version = "0.1.0"
 
 [project.optional-dependencies]
 dev = [
@@ -123,6 +123,11 @@ pydocstyle.convention = "numpy"
 "scripts/**.py" = [
     "INP001", # File is part of an implicit namespace package
 ]
+"docs/conf.py" = [
+    "ERA001",
+    "A001", # Variable `copyright` is shadowing a Python builtin
+    "INP001",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["data_pipeline"]
@@ -130,7 +135,7 @@ force-single-line = true
 no-lines-before = ["future","standard-library","third-party","first-party","local-folder"]
 
 [tool.bumpversion]
-current_version = "0.0.1"
+current_version = "0.1.0"
 
 [[tool.bumpversion.files]]
 filename = "src/data_pipeline/__init__.py"

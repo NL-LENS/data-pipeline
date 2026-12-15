@@ -7,7 +7,7 @@ message: >-
   If you use this software, please cite it using the
   metadata from this file.
 type: software
-version: "0.0.1"
+version: "0.1.0"
 repository-code: "https://github.com/NL-LENS/data_pipeline"
 authors:
   - given-names: Flavio

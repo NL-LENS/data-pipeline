@@ -7,16 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Another entity column, `"fiscal_company"`, is supported.
+- Another entity column, `"fiscal_company"`, is supported, mapping to `FISCAL_COMPANY_ID`.
 - Scripts to run on the RA, in `scripts/`.
-- Option to specify custom missing values per dataset and per column.
+- Option to specify `custom_missing` values per dataset and per column. This is applied
+  to any columns, except those declared as primary or secondary keys.
 - Option to read `.sav` files with multiprocessing in `stream_to_bronze`, `BronzeConfig`
   and the CLI (`--num_processes`), via [PR #40](https://github.com/NL-LENS/data-pipeline/pull/40).
   The default is no multiprocessing.
-- Option `n_rows` in `stream_to_bronze` to read only the first rows of a file.
 - Script `scripts/benchmark_bronze.py` to benchmark chunk sizes and numbers of processes.
 - Options to restrict bronze to subset of variables with `keep_vars`, and to process the `.sav`
   file fully in-memory, by setting `chunk_size=-1`. See [#113](https://github.com/NL-LENS/data-pipeline/pull/113)
+  If fewer than 20 variables are requested with `keep_vars`, additional
+  variables from the source `.sav` file are selected, to a total of 20 columns.
+  Their order is unspecified.
   These are temporary work-arounds that may be removed in the future.
 - String columns, such as alphanumeric identifiers, can be used as primary and secondary keys
   in silver. They are detected automatically and kept as `VARCHAR`; keys with integer values
@@ -41,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   primary key exists. Both run in one transaction, so a failure leaves the table unchanged.
 
 ### Removed
+- `define_event_time_column` has been removed.
 - `AttributeClassifier` is removed. `ColumnCleaner`, in the new module
   `data_pipeline.column_cleaner`, classifies both NOTE attributes and keys, sets their missing
   values to NULL and casts them, following a `CleaningPolicy` for each kind of column.
@@ -60,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned by `parse_filename`, respectively.
 
 ### Changed
+- `--exclude_dir` in the CLI is now matching case-insensitively.
+- A required `file_record` argument has been added to `make_event_table`.
 - `SilverConfig` accepts `Mapping` objects for primary and secondary keys.
 - The bronze source path filter now uses glob patterns. `BronzeConfig.source_path_glob` and the CLI option
   `--source_path_glob` replace `source_path_regex` and `--source_path_regex`, respectively. An empty string still
@@ -76,8 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which turned non-numeric values into NULL.
 - Columns with value labels whose values are all missing (NULL or NaN) are now continuous;
   before, they were classified as categorical.
-- The default chunk size for reading `.sav` files is now 500,000 rows (was 100,000).
-- `ingest_source` takes a `BronzeConfig` instead of `chunk_size`.
+- The default chunk size for reading `.sav` files is now 1,000,000 rows (was 100,000).
+- `ingest_source` and `stream_to_bronze` take a `BronzeConfig` instead of `chunk_size`.
+   In `stream_to_bronze`, an optional `n_rows` argument has been added
+  (default: `None`, in which case all rows are read).
 - `lens init` recognizes more CBS filename layouts, including quarterly files, and matches
   `.sav` extensions case-insensitively.
 - The schema of the meta database has changed, requiring a re-build of existing meta databases and processed files.

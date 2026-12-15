@@ -390,3 +390,18 @@ class TestBuild(TestData):
 
         expected_calls = 2
         assert mock_ingest_source.call_count == expected_calls, "Ingest source not called as expected."
+
+    # AI-generated (Kimi K3)
+    @pytest.mark.usefixtures("metadata_db")
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_filters_source_path_with_glob(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
+        """Test that source path filtering supports glob wildcards."""
+        dest_dir = tmp_path / "processed"
+        path_glob = f"**/{str(tmp_path.stem)[:-1]}?"
+        config = BronzeConfig(
+            source_filename_contains="SPOLIS", source_path_glob=path_glob, start_year=2020, end_year=2021
+        )
+        build(db_file, config, dest_dir)
+
+        expected_calls = 2  # called for 2020 and 2021
+        assert mock_ingest_source.call_count == expected_calls, "Source path glob did not match as expected."

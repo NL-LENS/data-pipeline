@@ -42,6 +42,8 @@ uv pip install -e ./
 pytest
 ```
 
+On the CBS RA, see the [wiki-user-docs] for how to run tests.
+
 To add tests, consider the existing structure of tests and the documentation.
 
 ## Benchmarking
@@ -126,3 +128,4 @@ These guidelines were adapted from [popylar-org/prfmodel].
 [`mypy`]: https://mypy.readthedocs.io/en/stable/
 [`prek`]: https://prek.j178.dev/
 [popylar-org/prfmodel]: https://github.com/popylar-org/prfmodel/
+[wiki-user-docs]: https://github.com/NL-LENS/wiki/blob/main/user_docs.md

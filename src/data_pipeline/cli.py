@@ -50,6 +50,11 @@ def cli_main() -> None:
     build_parser.add_argument(
         "--num_processes", type=int, help="Number of processes for reading each chunk.", default=1
     )
+    build_parser.add_argument(
+        "--include_undated",
+        action="store_true",
+        help="Also process files without a reference period, such as files whose name has no year.",
+    )
 
     all_subparsers = [init_parser, build_parser]
     for p in all_subparsers:
@@ -76,6 +81,7 @@ def cli_main() -> None:
                     end_year=end_year,
                     chunk_size=args.chunk_size,
                     num_processes=args.num_processes,
+                    include_undated=args.include_undated,
                 )
                 build_bronze(args.db_file, config, args.dest_dir)
             else:

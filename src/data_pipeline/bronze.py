@@ -12,6 +12,7 @@ import polars as pl
 import pyarrow.parquet as pq
 import pyreadstat
 from tqdm import tqdm
+from data_pipeline.metadata import dataset_name
 from data_pipeline.metadata import get_file_stats
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SavColumnMeta
@@ -68,6 +69,9 @@ class BronzeConfig:
     num_processes:
         Number of processes for reading each chunk of the .sav files.
         Defaults to 1, i.e. no multiprocessing.
+    include_undated:
+        Whether to also process files without a reference period, such as files
+        whose name has no year. Defaults to False.
 
     Notes
     -----
@@ -77,7 +81,8 @@ class BronzeConfig:
     Path globs match the entire path, so use, for example,
     `*SPOLIS*` to match paths containing `SPOLIS`.
     Within the datasets matched by `source_filename_contains` and `source_path_glob`,
-    only the highest version within source_path and `ref_period` is used.
+    only the highest version within `source_path`, dataset name and `ref_period` is used.
+    See :py:func:`select_latest_versions`.
     Files without read permission are ignored.
     `keep_vars` and the option to set chunk_size=-1 are
     temporary work-arounds that may be removed in a later version.
@@ -90,6 +95,7 @@ class BronzeConfig:
     keep_vars: list[str] | None = None
     chunk_size: int = DEFAULT_CHUNKSIZE
     num_processes: int = 1
+    include_undated: bool = False  # AI-generated (Claude Opus 5.5)
 
     def __post_init__(self):  # TODO for config validation
         if self.chunk_size != -1 and not self.chunk_size > 0:
@@ -286,6 +292,56 @@ def ingest_source(
     logger.info("Done.")
 
 
+# AI-generated (Claude Opus 5.5)
+def select_latest_versions(
+    files: Sequence[tuple[str, str, datetime | None, int | None]],
+) -> list[tuple[str, str]]:
+    """Keep the highest version of each dataset per folder and reference period.
+
+    Files are versions of one dataset if they share their folder, their reference
+    period and their :py:func:`~data_pipeline.metadata.dataset_name`. A file without
+    a version ranks below any version. Of two files with the same rank, the first
+    is kept, with a warning.
+
+    Parameters
+    ----------
+    files
+        Rows of ``(source_path, source_filename, ref_period, version)``.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        ``(source_path, source_filename)`` of the selected files, in the order in
+        which their datasets first appear in `files`.
+
+    Examples
+    --------
+    >>> files = [
+    ...     ("G:/NCO", "NCOMBO2024DEF.sav", None, None),
+    ...     ("G:/NCO", "NCOVO2024DEF.sav", None, None),
+    ...     ("G:/INPA", "INPA2024TABV1.sav", None, 1),
+    ...     ("G:/INPA", "INPA2024TABV2.sav", None, 2),
+    ... ]
+    >>> select_latest_versions(files)
+    [('G:/NCO', 'NCOMBO2024DEF.sav'), ('G:/NCO', 'NCOVO2024DEF.sav'), ('G:/INPA', 'INPA2024TABV2.sav')]
+    """
+    latest: dict[tuple[str, str, datetime | None], tuple[str, str, int]] = {}
+    for source_path, source_filename, ref_period, version in files:
+        key = (source_path, dataset_name(source_filename), ref_period)
+        rank = -1 if version is None else version
+        if key not in latest or rank > latest[key][2]:
+            latest[key] = (source_path, source_filename, rank)
+        elif rank == latest[key][2]:
+            logger.warning(
+                "%s and %s in %s look like the same version of one dataset; only %s is used.",
+                latest[key][1],
+                source_filename,
+                source_path,
+                latest[key][1],
+            )
+    return [(path, filename) for path, filename, _ in latest.values()]
+
+
 def build(
     db_file: Path,
     config: BronzeConfig,
@@ -307,8 +363,8 @@ def build(
 
     Notes
     -----
-    This function is currently experimental. For instance, datasets
-    with missing reference period are ignored.
+    This function is currently experimental. Datasets without a reference period
+    are ignored, unless `include_undated` of the config is set.
     """
     source_manifest = SourceManifest(db_file=db_file)
 
@@ -320,35 +376,37 @@ def build(
         path_glob_param = config.source_path_glob or "*"
         start_year_param = f"{config.start_year}-01-01"
         end_year_param = f"{config.end_year}-12-31"
+        # AI-edited (Claude Opus 5.5): undated files, and the latest version is selected in Python
         # ruff: disable[S608]
         sql = f"""
-           SELECT source_path, source_filename
+           SELECT source_path, source_filename, ref_period, version
            FROM {quote_identifier(source_manifest.table_name)}
            WHERE
               source_filename LIKE ?
               AND source_path GLOB ?
-              AND ref_period BETWEEN ? AND ?
+              AND (ref_period BETWEEN ? AND ? OR (? AND ref_period IS NULL))
               AND read_access
-           QUALIFY
-              row_number() OVER (
-                  PARTITION BY source_path, ref_period ORDER BY version DESC
-              ) = 1
+           ORDER BY source_path, source_filename
         """
         # ruff: enable[S608]
-        # NOTE: the `ORDER BY version DESC` could choose a random row
-        # if version is NULL; however, it's not clear this can happen
-        # within the primary key constraint of the table that guarantees that
-        # file name are unique.
-        params = (filename_contains_param, path_glob_param, start_year_param, end_year_param)
-        datasets_to_process = con.execute(sql, params).fetchall()
+        params = (
+            filename_contains_param,
+            path_glob_param,
+            start_year_param,
+            end_year_param,
+            config.include_undated,
+        )
+        datasets_to_process = select_latest_versions(con.execute(sql, params).fetchall())
 
     if not datasets_to_process:
         logger.warning(
-            "No readable source files in the manifest matched filename %r, path %r, and reference years %s to %s.",
+            "No readable source files in the manifest matched filename %r, path %r, and reference years %s to %s"
+            " (undated files included: %s).",
             config.source_filename_contains,
             config.source_path_glob,
             config.start_year,
             config.end_year,
+            config.include_undated,
         )
         return
 

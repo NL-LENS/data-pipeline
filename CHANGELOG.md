@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   events from the bronze files of NCO, at school-year precision.
 - Option `include_undated` in `BronzeConfig`, and `--include_undated` in `lens build bronze`, to also
   ingest files without a reference period, such as `NCOACHTERGRONDSTABIEL.sav`.
+- Silver configurations for yearly NCO enrolment events, one per school type (`ENROLMENT_PO`, `ENROLMENT_SO`,
+  `ENROLMENT_VO`, `ENROLMENT_VAVO`, `ENROLMENT_MBO`, `ENROLMENT_HBO`, `ENROLMENT_WO`), dated 1 October.
+- `filename_patterns` in `scripts/silver_configurations.py`, used by `scripts/make_silver.py` to select
+  the files of one dataset in a folder that holds several, such as the NCO folder.
 
 ### Removed
 

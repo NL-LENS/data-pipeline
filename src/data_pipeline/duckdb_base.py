@@ -621,10 +621,14 @@ class DuckDBTable:
         Specifically for Union types declared in the record's field types,
         non-NULL values are cast to the first matching Python type.
         """
+        cols = [f"{quote_identifier(col)}" for col in column_types]
+        sql_select = f"SELECT {','.join(cols)}"
         with duckdb.connect(self.db_file, read_only=True) as con:
             con.sql("SET TIMEZONE='UTC'")
             where_params = where_query_params(lookup)
-            data = con.execute(f"SELECT * FROM '{self.table_name}' WHERE {where_params}", lookup.values()).fetchone()  # noqa: S608
+            data = con.execute(
+                f"{sql_select} FROM '{self.table_name}' WHERE {where_params}", lookup.values()
+            ).fetchone()
 
         if data is None:
             msg = f"No records in database for this primary key: {lookup}"

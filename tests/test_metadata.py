@@ -11,6 +11,7 @@ import pytest
 from data_pipeline.metadata import RAW_DATA_FILE_TYPES
 from data_pipeline.metadata import collect_file_info
 from data_pipeline.metadata import create_manifest
+from data_pipeline.metadata import dataset_name
 from data_pipeline.metadata import filter_list
 from data_pipeline.metadata import parse_filename
 from data_pipeline.metadata import run_init
@@ -157,6 +158,9 @@ class TestParseFilename:
             ("GBAHUISHOUDENSBUS2014.sav", datetime(2014, 1, 1, tzinfo=UTC)),
             ("VERDACHTEN2015.sav", datetime(2015, 1, 1, tzinfo=UTC)),
             ("NCOVORUG2007.SAV", datetime(2007, 1, 1, tzinfo=UTC)),
+            ("NCOVO2024DEF.sav", datetime(2024, 1, 1, tzinfo=UTC)),
+            ("NCOACHTERGRONDVARIABEL2024DEF.sav", datetime(2024, 1, 1, tzinfo=UTC)),
+            ("NCOACHTERGRONDSTABIEL.sav", None),
             ("DATASET202401.sav", None),
             ("DATASET1993-2008.sav", None),
             ("GBAHUISHOUDENS2015BUSV1.sav", datetime(2015, 1, 1, tzinfo=UTC)),
@@ -195,6 +199,8 @@ class TestParseFilename:
             ("GBAHUISHOUDENSBUS2014.sav", True, date(2014, 1, 1), None),
             ("VERDACHTEN2015.sav", True, date(2015, 1, 1), None),
             ("NCOVORUG2007.SAV", True, date(2007, 1, 1), None),
+            ("NCOVO2024DEF.sav", True, date(2024, 1, 1), None),
+            ("NCOACHTERGRONDSTABIEL.sav", False, None, None),
             ("INPATAB2015V3.sav", True, date(2015, 1, 1), 3),
             ("INPATAB2025V2026091.sav", True, date(2025, 1, 1), 2026091),
             ("inpatab2016v3.SaV", True, date(2016, 1, 1), 3),
@@ -228,6 +234,28 @@ class TestParseFilename:
                 "SELECT source_filename, filename_pattern_recognized, ref_period::DATE, version FROM source_manifest"
             ).fetchall()
         assert set(rows) == set(expected)
+
+    # AI-generated (Claude Opus 5.5)
+    @pytest.mark.parametrize(
+        ("test_input", "expected"),
+        [
+            ("INPA2024TABV2.sav", "INPA2024TAB"),
+            ("inpa2024tabv3.SAV", "INPA2024TAB"),
+            ("INPAEXTRA2024TABV2.sav", "INPAEXTRA2024TAB"),
+            ("131209 SECMBUS 2011V2.sav", "SECMBUS 2011"),
+            ("120918 SECMBUS 2011V1.sav", "SECMBUS 2011"),
+            ("090603_RIO_B8322_1995V1.SAV", "RIO_B8322_1995"),
+            ("SPOLISLONGBAANTABV20241.sav", "SPOLISLONGBAANTAB"),
+            ("TVLQ22021_totaal_V2.sav", "TVLQ22021_TOTAAL"),
+            ("NCOVO2024DEF.sav", "NCOVO2024DEF"),
+            ("NCOMBO2024DEF.sav", "NCOMBO2024DEF"),
+            ("NCOACHTERGRONDSTABIEL.sav", "NCOACHTERGRONDSTABIEL"),
+            ("VERDACHTEN2015.sav", "VERDACHTEN2015"),
+        ],
+    )
+    def test_dataset_name(self, test_input: str, expected: str) -> None:
+        """Versions of one dataset share a name, and different datasets do not."""
+        assert dataset_name(test_input) == expected
 
 
 def test_create_manifest(db_file: Path | str, file_metadata: Sequence[FileMetaRecord]) -> None:

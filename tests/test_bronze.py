@@ -16,6 +16,7 @@ from data_pipeline.bronze import DEFAULT_CHUNKSIZE
 from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import build
 from data_pipeline.bronze import ingest_source
+from data_pipeline.bronze import select_latest_versions
 from data_pipeline.bronze import stream_to_bronze
 from data_pipeline.bronze import write_column_metadata_to_db
 from data_pipeline.schemas import FileMetaRecord
@@ -448,3 +449,112 @@ class TestBuild(TestData):
 
         ingested_paths = [call.args[1] for call in mock_ingest_source.call_args_list]
         assert ingested_paths == [matching_path], "Source path glob did not exclude NIETSPOLIS."
+
+    # AI-generated (Claude Opus 5.5)
+    @staticmethod
+    def _make_manifest(db_file: Path, files: list[tuple[Path, str, datetime | None, int | None]]) -> None:
+        """Create a manifest with the given source path, file name, reference period and version."""
+        records = [
+            FileMetaRecord(
+                source_path=source_path,
+                source_filename=Path(source_filename),
+                read_access=True,
+                last_modified=datetime(2025, 4, 25, tzinfo=UTC),
+                file_size=1.0,
+                ref_period=ref_period,
+                version=version,
+                filename_pattern_recognized=ref_period is not None,
+            )
+            for source_path, source_filename, ref_period, version in files
+        ]
+        source_manifest = SourceManifest(db_file=db_file)
+        source_manifest.create_from_record(records[0])
+        source_manifest.insert_many(records)
+
+    # AI-generated (Claude Opus 5.5)
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_keeps_every_dataset_in_a_folder(self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path):
+        """Test that datasets sharing a folder and year are all ingested, each in its latest version."""
+        year = datetime(2024, 1, 1, tzinfo=UTC)
+        self._make_manifest(
+            db_file,
+            [
+                (tmp_path / "NCOV8", "NCOVO2024DEF.sav", year, None),
+                (tmp_path / "NCOV8", "NCOMBO2024DEF.sav", year, None),
+                (tmp_path / "INPATAB", "INPA2024TABV1.sav", year, 1),
+                (tmp_path / "INPATAB", "INPA2024TABV2.sav", year, 2),
+                (tmp_path / "INPATAB", "INPAEXTRA2024TABV1.sav", year, 1),
+            ],
+        )
+        config = BronzeConfig(source_filename_contains="", source_path_glob="", start_year=2024, end_year=2024)
+        build(db_file, config, tmp_path / "processed")
+
+        ingested = {call.args[2].name for call in mock_ingest_source.call_args_list}
+        assert ingested == {"NCOVO2024DEF.sav", "NCOMBO2024DEF.sav", "INPA2024TABV2.sav", "INPAEXTRA2024TABV1.sav"}
+
+    # AI-generated (Claude Opus 5.5)
+    @pytest.mark.parametrize(
+        ("include_undated", "expected"),
+        [
+            (False, {"NCOVO2024DEF.sav"}),
+            (True, {"NCOVO2024DEF.sav", "NCOACHTERGRONDSTABIEL.sav"}),
+        ],
+    )
+    @mock.patch("data_pipeline.bronze.ingest_source")
+    def test_build_include_undated(
+        self, mock_ingest_source: mock.Mock, db_file: Path, tmp_path: Path, include_undated: bool, expected: set[str]
+    ):
+        """Test that files without a reference period are ingested only on request."""
+        self._make_manifest(
+            db_file,
+            [
+                (tmp_path / "NCOV8", "NCOVO2024DEF.sav", datetime(2024, 1, 1, tzinfo=UTC), None),
+                (tmp_path / "NCOV8", "NCOVO2023DEF.sav", datetime(2023, 1, 1, tzinfo=UTC), None),
+                (tmp_path / "NCOV8", "NCOACHTERGRONDSTABIEL.sav", None, None),
+            ],
+        )
+        config = BronzeConfig(
+            source_filename_contains="",
+            source_path_glob="",
+            start_year=2024,
+            end_year=2024,
+            include_undated=include_undated,
+        )
+        build(db_file, config, tmp_path / "processed")
+
+        ingested = {call.args[2].name for call in mock_ingest_source.call_args_list}
+        assert ingested == expected
+
+
+# AI-generated (Claude Opus 5.5)
+class TestSelectLatestVersions:
+    """Test the selection of the latest version of each dataset."""
+
+    def test_versions_and_periods(self):
+        """Keep the highest version per folder, dataset and reference period, in order of appearance."""
+        y2023, y2024 = datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+        files = [
+            ("G:/SECM", "120918 SECMBUS 2011V1.sav", y2023, 1),
+            ("G:/SECM", "131209 SECMBUS 2011V2.sav", y2023, 2),
+            ("G:/INPA", "INPA2024TABV2.sav", y2024, 2),
+            ("G:/INPA", "INPA2024TABV1.sav", y2024, 1),
+            ("G:/INPA", "INPA2023TABV1.sav", y2023, 1),
+            ("G:/OTHER", "INPA2024TABV1.sav", y2024, 1),
+        ]
+        assert select_latest_versions(files) == [
+            ("G:/SECM", "131209 SECMBUS 2011V2.sav"),
+            ("G:/INPA", "INPA2024TABV2.sav"),
+            ("G:/INPA", "INPA2023TABV1.sav"),
+            ("G:/OTHER", "INPA2024TABV1.sav"),
+        ]
+
+    def test_version_ranks_above_no_version(self):
+        """A file without a version ranks below any version of the same dataset."""
+        files = [("G:/X", "X2015V1.sav", None, 1), ("G:/X", "X2015.sav", None, None)]
+        assert select_latest_versions(files) == [("G:/X", "X2015V1.sav")]
+
+    def test_same_rank_keeps_first_and_warns(self, caplog: pytest.LogCaptureFixture):
+        """Of two files with the same rank, keep the first and warn."""
+        files = [("G:/X", "X2015V1.sav", None, 1), ("G:/X", "x2015v1.SAV", None, 1)]
+        assert select_latest_versions(files) == [("G:/X", "X2015V1.sav")]
+        assert "same version" in caplog.text

@@ -218,3 +218,37 @@ event_dict = {
         ),
     ),
 }
+
+# AI-generated (Claude Opus 5.5)
+# Regular expressions that the file name must fully match, for events whose folder holds
+# more than one dataset. Events not listed here take every file in their folder.
+filename_patterns: dict[str, str] = {}
+
+# AI-generated (Claude Opus 5.5)
+# NCO: one event per school type and school year, for each pupil enrolled in that school year.
+# The NCO files have no dates; 1 October is the reference date CBS uses for enrolments, and lies
+# within the school year of every school type (from 1 August, or 1 September for HBO and WO).
+# Column names are upper case, as in bronze. SO and VAVO have no institution code.
+nco_school_id_columns = {
+    "PO": "WPOBRIN_VERSL",
+    "SO": None,
+    "VO": "BRIN_CRYPT",
+    "VAVO": None,
+    "MBO": "BRINMBO_CRYPT",
+    "HBO": "BRINHBO_CRYPT",
+    "WO": "BRINWO_CRYPT",
+}
+for school_type, school_id_column in nco_school_id_columns.items():
+    enrolment_event = f"ENROLMENT_{school_type}"
+    event_dict[enrolment_event] = (
+        "EDUCATION_NCO",
+        SilverConfig(
+            primary_key=rinpersoon_key,
+            event_name=enrolment_event,
+            secondary_keys={"school": school_id_column} if school_id_column else None,
+            filter_col=rinpersoons_filter,
+            apply_event_date="10-01",
+        ),
+    )
+    # NCOVO2024DEF.sav, but not NCOVORUG2024.sav or NCOVAVO2024DEF.sav
+    filename_patterns[enrolment_event] = rf"(?i)NCO{school_type}\d{{4}}DEF\.sav"

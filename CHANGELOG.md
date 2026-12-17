@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Script `scripts/make_education_spells.py`, which builds `EDUCATION_START` and `EDUCATION_END`
+  events from the bronze files of NCO, at school-year precision.
+- Option `include_undated` in `BronzeConfig`, and `--include_undated` in `lens build bronze`, to also
+  ingest files without a reference period, such as `NCOACHTERGRONDSTABIEL.sav`.
+- Silver configurations for yearly NCO enrolment events, one per school type (`ENROLMENT_PO`, `ENROLMENT_SO`,
+  `ENROLMENT_VO`, `ENROLMENT_VAVO`, `ENROLMENT_MBO`, `ENROLMENT_HBO`, `ENROLMENT_WO`), dated 1 October.
+- `filename_patterns` in `scripts/silver_configurations.py`, used by `scripts/make_silver.py` to select
+  the files of one dataset in a folder that holds several, such as the NCO folder.
 
 ### Removed
 
 ### Changed
 
 ### Fixed
+- `build` keeps the latest version of each dataset, instead of one file per folder and reference
+  period. Datasets that share a folder and year, such as the NCO files, are all ingested.
+- File names with a year followed by `DEF`, such as `NCOVO2024DEF.sav`, get an annual reference period.
 
 ## [0.1.0] - 2026-12-15
 

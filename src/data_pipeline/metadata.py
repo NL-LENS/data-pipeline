@@ -65,9 +65,14 @@ FILENAME_PATTERNS = {
     ),
     # EBBCPB2012n.SAV (annual, without a numeric version).
     "ebb_annual": re.compile(rf"EBB[A-Z]*{_REFERENCE_YEAR}N", re.IGNORECASE),
-    # VERDACHTEN2015.sav (annual, without a version suffix).
-    "unversioned_annual": re.compile(rf"[A-Z](?:[A-Z0-9_-]*[A-Z])?(?<!V){_REFERENCE_YEAR}", re.IGNORECASE),
+    # VERDACHTEN2015.sav or NCOVO2024DEF.sav (annual, without a version suffix).
+    # AI-edited (Claude Opus 5.5): the optional DEF suffix, which marks a final (definitief) release.
+    "unversioned_annual": re.compile(rf"[A-Z](?:[A-Z0-9_-]*[A-Z])?(?<!V){_REFERENCE_YEAR}(?:DEF)?", re.IGNORECASE),
 }
+
+# AI-generated (Claude Opus 5.5)
+_RELEASE_DATE_PREFIX = re.compile(r"^\d{6}[ _-]+")
+_VERSION_SUFFIX = re.compile(r"_?V\d+$", re.IGNORECASE)
 
 
 def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
@@ -97,7 +102,7 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
     dataset name. A ``VYYYYn`` or ``VYYYYMMn`` suffix supplies the reference year
     or month and single-digit revision when no period appears before the suffix.
     An unversioned dataset code ending in a letter followed directly by four
-    year digits has an annual reference period.
+    year digits, optionally followed by ``DEF``, has an annual reference period.
 
     Years must be between 1800 and 2099 and months must be 01 through 12.
 
@@ -129,6 +134,37 @@ def parse_filename(filename: str) -> tuple[datetime | None, int | None, bool]:
             ref_period = None
         return ref_period, version, True
     return None, None, False
+
+
+# AI-generated (Claude Opus 5.5)
+def dataset_name(filename: str) -> str:
+    """Return the name of the dataset a source file is a version of.
+
+    The name is the filename stem in upper case, without a six-digit release-date
+    prefix and without a version suffix. Files in one folder with the same dataset
+    name and reference period are versions of the same file.
+
+    Parameters
+    ----------
+    filename : str
+        Source filename, including its extension if present.
+
+    Returns
+    -------
+    str
+        The dataset name.
+
+    Examples
+    --------
+    >>> dataset_name("INPA2024TABV2.sav")
+    'INPA2024TAB'
+    >>> dataset_name("131209 SECMBUS 2011V2.sav")
+    'SECMBUS 2011'
+    >>> dataset_name("NCOVO2024DEF.sav")
+    'NCOVO2024DEF'
+    """
+    stem = _RELEASE_DATE_PREFIX.sub("", Path(filename).stem)
+    return _VERSION_SUFFIX.sub("", stem).upper()
 
 
 def collect_file_info(root_dir: Path | str, exclude_dir: list | None = None) -> Sequence[FileMetaRecord]:

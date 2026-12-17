@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 import duckdb
 from silver_configurations import event_dict
+from silver_configurations import filename_patterns
 from tqdm import tqdm
 from data_pipeline.schemas import SourceManifest
 from data_pipeline.silver import convert_to_silver
@@ -34,6 +35,8 @@ def main() -> None:
         for event in selected_events:
             design, config = event_dict[event]
             design_regex_param = f"%{design}%"
+            # AI-edited (Claude Opus 5.5): filename pattern, for folders with more than one dataset
+            filename_pattern_param = filename_patterns.get(event, ".*")
             start_year_param = f"{start_year}-01-01"
             end_year_param = f"{end_year}-12-31"
 
@@ -44,10 +47,11 @@ def main() -> None:
                 WHERE
                     ingested_at IS NOT NULL
                     AND source_path LIKE ?
+                    AND regexp_full_match(source_filename, ?)
                     AND ref_period BETWEEN ? AND ?
             """
             # ruff: enable[S608]
-            params = (design_regex_param, start_year_param, end_year_param)
+            params = (design_regex_param, filename_pattern_param, start_year_param, end_year_param)
 
             datasets_to_process = con.execute(sql, params).fetchall()
             for source_path, source_filename, ref_period in tqdm(datasets_to_process, desc=f"Creating {event}"):

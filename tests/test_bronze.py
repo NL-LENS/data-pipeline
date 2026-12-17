@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import typing
 from datetime import UTC
@@ -20,6 +21,11 @@ from data_pipeline.bronze import write_column_metadata_to_db
 from data_pipeline.schemas import FileMetaRecord
 from data_pipeline.schemas import SourceManifest
 from .conftest import TestData
+
+skip_multiprocessing = pytest.mark.skipif(
+    os.getenv("SKIP_MULTIPROCESSING_TESTS") == "1",
+    reason="Multiprocessing disabled by SKIP_MULTIPROCESSING_TESTS=1",
+)
 
 
 class TestBronzeConfig:
@@ -191,9 +197,15 @@ class TestBronze(TestData):
         "read_options",
         [
             {"chunk_size": 9_999, "num_processes": 1, "n_rows": None},
-            {"chunk_size": 9_999, "num_processes": 2, "n_rows": None},
+            pytest.param(
+                {"chunk_size": 9_999, "num_processes": 2, "n_rows": None},
+                marks=skip_multiprocessing,
+            ),
             # The last chunk has 1 row, fewer than the number of processes
-            {"chunk_size": 1_000, "num_processes": 3, "n_rows": 2_001},
+            pytest.param(
+                {"chunk_size": 1_000, "num_processes": 3, "n_rows": 2_001},
+                marks=skip_multiprocessing,
+            ),
             # chunk_size=-1 reads the whole file into memory and writes it at once
             {"chunk_size": -1, "num_processes": 1, "n_rows": None},
             {"chunk_size": -1, "num_processes": 1, "n_rows": 2_001},

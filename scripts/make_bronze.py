@@ -4,16 +4,16 @@ import yaml
 from data_pipeline.bronze import BronzeConfig
 from data_pipeline.bronze import build
 
-YEARLY_FILES = [
-    "HOOGSTEOPLTAB",
-    "INHATAB",
-    "GBAPERSOONTAB",
-    "INPATAB",
-    "VEHTAB",
-    "EIGENDOMTAB",
-    "GBASCHEIDINGENMASSATAB",
-    "SPOLISBUS",
-]
+YEARLY_FILES = {
+    "HOOGSTEOPLTAB": "**\\\\HOOGSTEOPLTAB",
+    "INHATAB": "**\\INHATAB",
+    "GBAPERSOONTAB": "**\\GBAPERSOONTAB",
+    "INPATAB": "**\\INPATAB",
+    "VEHTAB": "**\\VEHTAB",
+    "EIGENDOMTAB": "**\\EIGENDOMTAB",
+    "GBASCHEIDINGENMASSATAB": "**\\GBASCHEIDINGENMASSTAB\\\\**",
+    "SPOLISBUS": "**\\SPOLISBUS",
+}
 
 # TODO: check latest years
 CUMULATIVE_FILES = {
@@ -58,7 +58,7 @@ def process_yearly_files(silver_config: dict[str, Any]) -> None:
 
     big_files = ["SPOLISBUS"]
 
-    for event in YEARLY_FILES:
+    for event, path_glob in YEARLY_FILES.items():
         if event in big_files:
             keep_vars = extract_variables(silver_config[event])
             chunk_size = -1
@@ -68,7 +68,7 @@ def process_yearly_files(silver_config: dict[str, Any]) -> None:
 
         config = BronzeConfig(
             source_filename_contains="",
-            source_path_glob=f"**\\\\{event}",
+            source_path_glob=path_glob,
             start_year=start_year,
             end_year=end_year,
             keep_vars=keep_vars,

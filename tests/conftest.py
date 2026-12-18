@@ -43,29 +43,38 @@ class TestData:
         self.rng: np.random._generator.Generator = np.random.default_rng(self.seed)
         self.invalid_idx: list[np.ndarray] = []
 
-    def make_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
+    def make_identifiers(self, max_id: int = 1_000_000, size: int | None = None) -> np.ndarray:
         """Create an array of identifiers in string format.
 
-        Arguments:
-            max_id: The maximum identifier drawn. Using a lower number
+        Parameters
+        ----------
+        max_id:
+            The maximum identifier drawn. Using a lower number
             leads to more repeated identifiers.
+        size:
+            The number of ids to make; if not given, self.sample_size is used.
         """
-        ids = list(self.rng.integers(1, max_id, size=self.sample_size))
+        ids = list(self.rng.integers(1, max_id, size=size or self.sample_size))
         ids = [f"{x:09d}" for x in ids]
         return np.array(ids)
 
     # AI-generated (Claude Opus 5.5)
-    def make_alphanumeric_identifiers(self, max_id: int = 1_000_000) -> np.ndarray:
+    def make_alphanumeric_identifiers(self, max_id: int = 1_000_000, size: int | None = None) -> np.ndarray:
         """Create an array of alphanumeric identifiers, such as "AB012345".
 
         Each identifier has two uppercase letters followed by zero-padded digits.
 
-        Arguments:
-            max_id: The maximum number drawn for the digits. Using a lower number
+        Parameters
+        ----------
+        max_id:
+            The maximum number drawn for the digits. Using a lower number
             leads to more repeated identifiers.
+        size:
+            The number of ids to make; if not given, self.sample_size is used.
         """
-        letters = self.rng.choice(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), size=(self.sample_size, 2))
-        numbers = self.rng.integers(1, max_id, size=self.sample_size)
+        sample_size = size or self.sample_size
+        letters = self.rng.choice(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), size=(sample_size, 2))
+        numbers = self.rng.integers(1, max_id, size=sample_size)
         ids = [f"{a}{b}{x:06d}" for (a, b), x in zip(letters, numbers, strict=True)]
         return np.array(ids)
 
@@ -95,6 +104,10 @@ class TestData:
     def make_continuous(self) -> np.ndarray:
         """Make a continuous array."""
         return self.rng.random(size=self.sample_size).astype(np.float64)
+
+    def make_normal(self, loc: float, scale: float, size: int | None = None) -> np.ndarray:
+        """Make normal distribution."""
+        return self.rng.normal(loc, scale, size or self.sample_size)
 
     def corrupt(
         self, x: np.ndarray, inject: list, size: int, valid: bool = True, probs: list[float] | None = None
@@ -129,14 +142,15 @@ class TestData:
         """File for metadata database."""
         return tmp_path / "metadata.db"
 
-    def random_dates(self) -> np.ndarray:
+    def random_dates(self, size: int | None = None) -> np.ndarray:
         """Generate a set of random dates."""
         start_date = np.datetime64("2000-02-13")
         end_date = np.datetime64("2025-12-25")
         day_range = (end_date - start_date).item().days
 
-        dates = np.repeat(start_date, self.sample_size)
-        int_deltas = self.rng.integers(1, day_range, self.sample_size)
+        sample_size = size or self.sample_size
+        dates = np.repeat(start_date, sample_size)
+        int_deltas = self.rng.integers(1, day_range, sample_size)
         time_deltas = np.array(int_deltas, dtype=np.timedelta64)
 
         return dates + time_deltas

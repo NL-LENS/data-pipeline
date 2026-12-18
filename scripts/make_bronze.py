@@ -6,13 +6,13 @@ from data_pipeline.bronze import build
 
 YEARLY_FILES = {
     "HOOGSTEOPLTAB": "**\\\\HOOGSTEOPLTAB",
-    "INHATAB": "**\\INHATAB",
-    "GBAPERSOONTAB": "**\\GBAPERSOONTAB",
-    "INPATAB": "**\\INPATAB",
-    "VEHTAB": "**\\VEHTAB",
-    "EIGENDOMTAB": "**\\EIGENDOMTAB",
-    "GBASCHEIDINGENMASSATAB": "**\\GBASCHEIDINGENMASSTAB\\\\**",
-    "SPOLISBUS": "**\\SPOLISBUS",
+    "INHATAB": "**\\\\INHATAB",
+    "GBAPERSOONTAB": "**\\\\GBAPERSOONTAB\\\\**",
+    "INPATAB": "**\\\\INPATAB",
+    "VEHTAB": "**\\\\VEHTAB",
+    "EIGENDOMTAB": "**\\\\EIGENDOMTAB",
+    "GBASCHEIDINGENMASSATAB": "**\\\\GBASCHEIDINGENMASSTAB\\\\**",
+    "SPOLISBUS": "**\\\\SPOLISBUS",
 }
 
 # TODO: check latest years
